@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0F1117"><title>PyBI-Studio</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar">
+    <a class="brand" href="#hub" aria-label="PyBI-Studio home"><span class="brand-mark">◆</span><span>PyBI-Studio</span></a>
+    <div class="side-caption">WORKSPACE</div>
+    <nav id="nav">
+      <button class="nav-item active" data-page="hub"><span>⌂</span>Project Hub</button>
+      <button class="nav-item" data-page="data"><span>▤</span>Data Hub</button>
+      <button class="nav-item" data-page="profile"><span>◷</span>Profiler &amp; Quality</button>
+      <button class="nav-item" data-page="prep"><span>⌁</span>Prep &amp; Transform</button>
+      <button class="nav-item" data-page="eda"><span>▥</span>EDA &amp; Viz Studio</button>
+      <button class="nav-item" data-page="dashboards"><span>▦</span>Dashboard Studio</button>
+      <button class="nav-item" data-page="analytics"><span>⌁</span>Advanced Analytics</button>
+      <button class="nav-item" data-page="ml"><span>⚗</span>ML Studio</button>
+      <button class="nav-item" data-page="lineage"><span>♧</span>Lineage &amp; Reports</button>
+    </nav>
+    <div class="sidebar-bottom"><div class="local-dot"></div><span>Local workspace</span><span class="spacer"></span><button id="theme-toggle" class="icon-button" title="Toggle light mode" aria-label="Toggle theme">☼</button></div>
+  </aside>
+  <main class="main-area">
+    <header class="topbar">
+      <button class="mobile-menu icon-button" id="mobile-menu" aria-label="Menu">☰</button>
+      <div class="crumb"><span>Workspace</span><b>/</b><strong id="crumb-current">Project Hub</strong></div>
+      <div class="top-actions"><label class="global-search"><span>⌕</span><input id="project-search" placeholder="Search projects…"><kbd>Ctrl K</kbd></label><span class="top-status"><i></i> Local storage</span><div class="avatar">A</div></div>
+    </header>
+    <section id="page-content" class="page-content"></section>
+  </main>
+</div>
+<div id="modal-root"></div>
+<div id="toast-region" class="toast-region" aria-live="polite"></div>
+<script src="/static/js/analysis-ui.js" defer></script>
+<script src="/static/js/dashboard-ui.js" defer></script>
+<script src="/static/js/ml-ui.js" defer></script>
+<script src="/static/app.js" defer></script>
+</body>
+</html>

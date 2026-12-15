@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+python-multipart
+jinja2
+pandas
+openpyxl
+xlrd
+sqlalchemy
+numpy
+scipy
+scikit-learn
+plotly
+pyarrow

@@ -1,0 +1,549 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from fastapi import Request
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_ROOT = Path(os.environ.get("PYBI_HOME", ROOT / "storage")).expanduser().resolve()
+PROJECTS_ROOT = DATA_ROOT / "projects"
+DB_PATH = DATA_ROOT / "catalog.sqlite3"
+MAX_UPLOAD = 50 * 1024 * 1024
+SUPPORTED = {".csv", ".xlsx", ".xls"}
+PENDING: dict[str, dict[str, Any]] = {}
+
+app = FastAPI(title="PyBI Studio API", version="0.1.0")
+app.mount("/static", StaticFiles(directory=ROOT / "app" / "static"), name="static")
+templates = Jinja2Templates(directory=ROOT / "app" / "templates")
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def db() -> sqlite3.Connection:
+    DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(DB_PATH, timeout=10)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys=ON")
+    return connection
+
+
+def init_db() -> None:
+    PROJECTS_ROOT.mkdir(parents=True, exist_ok=True)
+    with db() as conn:
+        conn.executescript("""
+        CREATE TABLE IF NOT EXISTS projects (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+          folder_name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS datasets (
+          id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          name TEXT NOT NULL, original_filename TEXT NOT NULL, format TEXT NOT NULL,
+          imported_at TEXT NOT NULL, updated_at TEXT NOT NULL, active_version_id TEXT,
+          row_count INTEGER NOT NULL, column_count INTEGER NOT NULL, schema_json TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'ready'
+        );
+        CREATE TABLE IF NOT EXISTS versions (
+          id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+          number INTEGER NOT NULL, label TEXT NOT NULL, kind TEXT NOT NULL, parent_id TEXT,
+          relative_path TEXT NOT NULL, sha256 TEXT NOT NULL, row_count INTEGER NOT NULL,
+          column_count INTEGER NOT NULL, schema_json TEXT NOT NULL, created_at TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '', UNIQUE(dataset_id, number)
+        );
+        CREATE INDEX IF NOT EXISTS idx_datasets_project ON datasets(project_id);
+        CREATE INDEX IF NOT EXISTS idx_versions_dataset ON versions(dataset_id, number);
+        """)
+
+
+@app.on_event("startup")
+def startup() -> None:
+    init_db()
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=500)
+
+
+class ProjectRename(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class ImportConfirm(BaseModel):
+    tokens: list[str] = Field(min_length=1, max_length=20)
+    project_id: str | None = None
+    project_name: str | None = Field(default=None, max_length=80)
+
+
+class VersionOperation(BaseModel):
+    operation: str
+    column: str | None = None
+    value: str | None = None
+
+
+class VersionCreate(BaseModel):
+    parent_version_id: str | None = None
+    description: str = Field(default="Processed version", max_length=200)
+    operations: list[VersionOperation] = Field(min_length=1, max_length=20)
+
+
+def clean_name(value: str) -> str:
+    name = " ".join(value.strip().split())
+    if not name or len(name) > 80 or any(ord(c) < 32 for c in name):
+        raise HTTPException(422, "Enter a project or dataset name up to 80 characters.")
+    return name
+
+
+def safe_filename(name: str) -> str:
+    return Path(name.replace("\\", "/")).name[:180] or "dataset.csv"
+
+
+def project_path(project_id: str) -> Path:
+    with db() as conn:
+        row = conn.execute("SELECT folder_name FROM projects WHERE id=?", (project_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Project not found.")
+    candidate = (PROJECTS_ROOT / row["folder_name"]).resolve()
+    if candidate.parent != PROJECTS_ROOT.resolve():
+        raise HTTPException(400, "Project storage reference is invalid.")
+    return candidate
+
+
+def make_project(name: str, description: str = "") -> dict[str, Any]:
+    name = clean_name(name)
+    project_id = str(uuid.uuid4())
+    folder = f"{re.sub(r'[^a-zA-Z0-9_-]+', '-', name).strip('-_').lower()[:48] or 'project'}-{project_id[:8]}"
+    path = PROJECTS_ROOT / folder
+    path.mkdir(parents=True, exist_ok=False)
+    (path / "datasets").mkdir()
+    stamp = now()
+    try:
+        with db() as conn:
+            conn.execute("INSERT INTO projects(id,name,description,folder_name,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                         (project_id, name, description.strip(), folder, stamp, stamp))
+    except Exception:
+        shutil.rmtree(path, ignore_errors=True)
+        raise
+    return {"id": project_id, "name": name, "description": description.strip(), "created_at": stamp, "updated_at": stamp}
+
+
+def parse_upload(filename: str, content: bytes, sheet_name: str | None = None) -> tuple[pd.DataFrame, list[str], str]:
+    suffix = Path(filename).suffix.lower()
+    if suffix not in SUPPORTED:
+        raise HTTPException(415, "Use a CSV, XLSX, or XLS file.")
+    if not content:
+        raise HTTPException(422, "This file is empty.")
+    try:
+        if suffix == ".csv":
+            error = None
+            for encoding in ("utf-8-sig", "utf-8", "cp1252"):
+                try:
+                    frame = pd.read_csv(BytesIO(content), encoding=encoding, on_bad_lines="error")
+                    return frame, [], encoding
+                except UnicodeDecodeError as exc:
+                    error = exc
+            raise error or ValueError("Encoding could not be detected")
+        book = pd.ExcelFile(BytesIO(content))
+        sheets = list(book.sheet_names)
+        selected = sheet_name if sheet_name in sheets else sheets[0]
+        frame = pd.read_excel(book, sheet_name=selected)
+        return frame, sheets, selected
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(422, "The file could not be read. Check its encoding, columns, and Excel sheet.") from exc
+
+
+def dataframe_info(frame: pd.DataFrame) -> dict[str, Any]:
+    schema = [{"name": str(col), "type": str(frame[col].dtype), "missing": int(frame[col].isna().sum())} for col in frame.columns]
+    sample = frame.head(12).astype(object).where(pd.notna(frame.head(12)), None).to_dict(orient="records")
+    # JSON conversion for timestamps and numpy scalar values.
+    sample = json.loads(json.dumps(sample, default=str))
+    formula_cells = 0
+    for column in frame.select_dtypes(include=["object", "string"]).columns:
+        series = frame[column].dropna().astype(str).str.lstrip()
+        formula_cells += int(series.str.match(r"^[=+\-@]").sum())
+    return {"rows": int(len(frame)), "columns": int(len(frame.columns)), "schema": schema, "sample": sample,
+            "warnings": ([f"{formula_cells} formula-like cell(s) will be neutralized on spreadsheet export."] if formula_cells else [])}
+
+
+def checksum(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+@app.get("/", response_class=HTMLResponse)
+def home(request: Request):
+    return templates.TemplateResponse(request=request, name="index.html", context={})
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "service": "PyBI Studio API"}
+
+
+@app.get("/api/projects")
+def list_projects(search: str = ""):
+    term = f"%{search.strip()}%"
+    with db() as conn:
+        rows = conn.execute("""SELECT p.*, (SELECT COUNT(*) FROM datasets d WHERE d.project_id=p.id AND d.status='ready') datasets,
+             (SELECT COUNT(*) FROM versions v JOIN datasets d ON d.id=v.dataset_id WHERE d.project_id=p.id) versions
+             FROM projects p WHERE p.name LIKE ? ORDER BY p.updated_at DESC""", (term,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.post("/api/projects", status_code=201)
+def create_project(payload: ProjectCreate):
+    try:
+        return make_project(payload.name, payload.description)
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(409, "A project with that name already exists.") from exc
+
+
+@app.get("/api/projects/{project_id}")
+def get_project(project_id: str):
+    with db() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Project not found.")
+    project_path(project_id)
+    return dict(row)
+
+
+@app.patch("/api/projects/{project_id}")
+def rename_project(project_id: str, payload: ProjectRename):
+    name = clean_name(payload.name)
+    with db() as conn:
+        result = conn.execute("UPDATE projects SET name=?,updated_at=? WHERE id=?", (name, now(), project_id))
+        if not result.rowcount:
+            raise HTTPException(404, "Project not found.")
+        row = conn.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
+    return dict(row)
+
+
+@app.delete("/api/projects/{project_id}")
+def delete_project(project_id: str, confirm: bool = False):
+    if not confirm:
+        raise HTTPException(409, "Confirm project deletion first.")
+    path = project_path(project_id)
+    with db() as conn:
+        if path.is_symlink():
+            raise HTTPException(400, "Project storage cannot be a symbolic link.")
+        shutil.rmtree(path)
+        conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
+    return {"deleted": True}
+
+
+@app.post("/api/import/preview")
+async def preview_import(file: UploadFile = File(...), sheet_name: str | None = Form(default=None)):
+    filename = safe_filename(file.filename or "dataset.csv")
+    suffix = Path(filename).suffix.lower()
+    if suffix not in SUPPORTED:
+        raise HTTPException(415, "Use a CSV, XLSX, or XLS file.")
+    content = await file.read(MAX_UPLOAD + 1)
+    if len(content) > MAX_UPLOAD:
+        raise HTTPException(413, "Each upload is limited to 50 MB.")
+    frame, sheets, selected_sheet = parse_upload(filename, content, sheet_name)
+    if len(frame.columns) == 0:
+        raise HTTPException(422, "The file has no columns.")
+    info = dataframe_info(frame)
+    token = str(uuid.uuid4())
+    PENDING[token] = {"filename": filename, "content": content, "suffix": suffix, "sheet": selected_sheet,
+                      "encoding": selected_sheet if suffix != ".csv" else selected_sheet, "info": info, "created": now()}
+    return {"token": token, "filename": filename, "format": suffix[1:].upper(), "size_bytes": len(content),
+            "sheet": selected_sheet, "sheets": sheets, "encoding": selected_sheet if suffix != ".csv" else selected_sheet,
+            **info}
+
+
+@app.post("/api/import/confirm", status_code=201)
+def confirm_import(payload: ImportConfirm):
+    items = []
+    for token in payload.tokens:
+        item = PENDING.get(token)
+        if item is None:
+            raise HTTPException(410, "An import preview expired. Preview the file again.")
+        items.append((token, item))
+
+    incoming_sources: set[tuple[str, str | None]] = set()
+    for _, item in items:
+        signature = (hashlib.sha256(item["content"]).hexdigest(), item.get("sheet"))
+        if signature in incoming_sources:
+            raise HTTPException(409, "The same dataset is included more than once in this import.")
+        incoming_sources.add(signature)
+
+    if payload.project_id:
+        project_path(payload.project_id)
+        with db() as conn:
+            existing_sources = conn.execute(
+                """SELECT v.sha256, v.description FROM versions v
+                JOIN datasets d ON d.id=v.dataset_id
+                WHERE d.project_id=? AND v.kind='original' AND d.status='ready'""",
+                (payload.project_id,),
+            ).fetchall()
+        for _, item in items:
+            incoming_hash = hashlib.sha256(item["content"]).hexdigest()
+            incoming_sheet = item.get("sheet")
+            for existing in existing_sources:
+                if existing["sha256"] != incoming_hash:
+                    continue
+                description = existing["description"] or ""
+                marker = "sheet/encoding: "
+                existing_sheet = description.rsplit(marker, 1)[-1] if marker in description else None
+                if existing_sheet is None or existing_sheet == incoming_sheet:
+                    raise HTTPException(
+                        409,
+                        "This dataset has already been imported into the selected project.",
+                    )
+        project_id = payload.project_id
+        created_project = False
+    else:
+        first_stem = Path(items[0][1]["filename"]).stem
+        project = make_project(payload.project_name or first_stem or "New Project")
+        project_id = project["id"]
+        created_project = True
+    root = project_path(project_id)
+    created_paths: list[Path] = []
+    created_ids: list[str] = []
+    try:
+        with db() as conn:
+            for token, item in items:
+                frame, _, encoding = parse_upload(item["filename"], item["content"], item["sheet"])
+                dataset_id = str(uuid.uuid4())
+                version_id = str(uuid.uuid4())
+                dataset_dir = root / "datasets" / dataset_id / "versions" / "v0001"
+                dataset_dir.mkdir(parents=True, exist_ok=False)
+                created_paths.append(root / "datasets" / dataset_id)
+                source_name = safe_filename(item["filename"])
+                suffix = Path(source_name).suffix.lower()
+                artifact_name = "source" + suffix
+                artifact = dataset_dir / artifact_name
+                with artifact.open("xb") as stream:
+                    stream.write(item["content"])
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                relative = artifact.relative_to(root).as_posix()
+                info = dataframe_info(frame)
+                stamp = now()
+                schema_json = json.dumps(info["schema"], ensure_ascii=False)
+                dataset_name = clean_name(Path(source_name).stem)
+                conn.execute("""INSERT INTO datasets(id,project_id,name,original_filename,format,imported_at,updated_at,
+                    active_version_id,row_count,column_count,schema_json,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (dataset_id, project_id, dataset_name, source_name, suffix[1:].upper(), stamp, stamp, version_id,
+                     info["rows"], info["columns"], schema_json, "ready"))
+                conn.execute("""INSERT INTO versions(id,dataset_id,number,label,kind,parent_id,relative_path,sha256,
+                    row_count,column_count,schema_json,created_at,description) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (version_id, dataset_id, 1, "v1 · Original", "original", None, relative, checksum(artifact),
+                     info["rows"], info["columns"], schema_json, stamp, f"Imported from {source_name}; sheet/encoding: {item['sheet']}"))
+                created_ids.append(dataset_id)
+                PENDING.pop(token, None)
+            conn.execute("UPDATE projects SET updated_at=? WHERE id=?", (now(), project_id))
+    except Exception:
+        for path in created_paths:
+            shutil.rmtree(path, ignore_errors=True)
+        if created_project:
+            shutil.rmtree(root, ignore_errors=True)
+            with db() as conn:
+                conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
+        raise
+    with db() as conn:
+        rows = conn.execute("SELECT * FROM datasets WHERE id IN (%s)" % ",".join("?" * len(created_ids)), created_ids).fetchall()
+    return {"project_id": project_id, "created_project": created_project, "datasets": [dict(row) for row in rows]}
+
+
+@app.get("/api/projects/{project_id}/datasets")
+def list_datasets(project_id: str, search: str = ""):
+    project_path(project_id)
+    with db() as conn:
+        rows = conn.execute("""SELECT d.*, (SELECT COUNT(*) FROM versions v WHERE v.dataset_id=d.id) version_count,
+            (SELECT number FROM versions v WHERE v.id=d.active_version_id) active_version_number
+            FROM datasets d WHERE d.project_id=? AND d.status='ready' AND d.name LIKE ? ORDER BY d.updated_at DESC""",
+            (project_id, f"%{search.strip()}%")).fetchall()
+    return [{**dict(row), "schema": json.loads(row["schema_json"])} for row in rows]
+
+
+@app.patch("/api/datasets/{dataset_id}")
+def rename_dataset(dataset_id: str, name: str = Form(...)):
+    name = clean_name(name)
+    with db() as conn:
+        result = conn.execute("UPDATE datasets SET name=?,updated_at=? WHERE id=? AND status='ready'", (name, now(), dataset_id))
+        if not result.rowcount:
+            raise HTTPException(404, "Dataset not found.")
+        row = conn.execute("SELECT * FROM datasets WHERE id=?", (dataset_id,)).fetchone()
+    return dict(row)
+
+
+@app.delete("/api/datasets/{dataset_id}")
+def delete_dataset(dataset_id: str, confirm: bool = False):
+    if not confirm:
+        raise HTTPException(409, "Confirm dataset deletion first.")
+    with db() as conn:
+        row = conn.execute("SELECT * FROM datasets WHERE id=? AND status='ready'", (dataset_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Dataset not found.")
+        parent = conn.execute("SELECT folder_name FROM projects WHERE id=?", (row["project_id"],)).fetchone()
+        root = (PROJECTS_ROOT / parent["folder_name"]).resolve()
+        dataset_dir = (root / "datasets" / dataset_id).resolve()
+        if dataset_dir.parent != (root / "datasets").resolve() or dataset_dir.is_symlink():
+            raise HTTPException(400, "Dataset storage reference is invalid.")
+        shutil.rmtree(dataset_dir)
+        conn.execute("DELETE FROM datasets WHERE id=?", (dataset_id,))
+        conn.execute("UPDATE projects SET updated_at=? WHERE id=?", (now(), row["project_id"]))
+    return {"deleted": True}
+
+
+def get_dataset(dataset_id: str) -> tuple[sqlite3.Row, Path]:
+    with db() as conn:
+        dataset = conn.execute("SELECT * FROM datasets WHERE id=? AND status='ready'", (dataset_id,)).fetchone()
+        if dataset is None:
+            raise HTTPException(404, "Dataset not found.")
+        project = conn.execute("SELECT folder_name FROM projects WHERE id=?", (dataset["project_id"],)).fetchone()
+    root = (PROJECTS_ROOT / project["folder_name"]).resolve()
+    return dataset, root
+
+
+def read_version(dataset_id: str, version_id: str | None = None) -> tuple[sqlite3.Row, Path, pd.DataFrame]:
+    dataset, root = get_dataset(dataset_id)
+    with db() as conn:
+        version = conn.execute("SELECT * FROM versions WHERE dataset_id=? AND id=?", (dataset_id, version_id or dataset["active_version_id"])).fetchone()
+    if version is None:
+        raise HTTPException(404, "Dataset version not found.")
+    artifact = (root / version["relative_path"]).resolve()
+    if root not in artifact.parents or not artifact.is_file() or artifact.is_symlink():
+        raise HTTPException(410, "The dataset version artifact is missing.")
+    if checksum(artifact) != version["sha256"]:
+        raise HTTPException(409, "This dataset version failed its integrity check.")
+    try:
+        frame, _, _ = parse_upload(artifact.name, artifact.read_bytes(), None)
+    except HTTPException as exc:
+        raise HTTPException(422, "This dataset version could not be read.") from exc
+    return version, artifact, frame
+
+
+@app.get("/api/datasets/{dataset_id}/versions")
+def list_versions(dataset_id: str):
+    get_dataset(dataset_id)
+    with db() as conn:
+        rows = conn.execute("SELECT * FROM versions WHERE dataset_id=? ORDER BY number DESC", (dataset_id,)).fetchall()
+        dataset = conn.execute("SELECT active_version_id FROM datasets WHERE id=?", (dataset_id,)).fetchone()
+    return [{**dict(row), "schema": json.loads(row["schema_json"]), "active": row["id"] == dataset["active_version_id"]} for row in rows]
+
+
+@app.post("/api/datasets/{dataset_id}/versions/{version_id}/activate")
+def activate_version(dataset_id: str, version_id: str):
+    read_version(dataset_id, version_id)
+    with db() as conn:
+        conn.execute("UPDATE datasets SET active_version_id=?,updated_at=? WHERE id=?", (version_id, now(), dataset_id))
+    return {"active_version_id": version_id}
+
+
+@app.post("/api/datasets/{dataset_id}/versions", status_code=201)
+def create_version(dataset_id: str, payload: VersionCreate):
+    dataset, root = get_dataset(dataset_id)
+    parent_id = payload.parent_version_id or dataset["active_version_id"]
+    parent, _, frame = read_version(dataset_id, parent_id)
+    for step in payload.operations:
+        if step.operation == "drop_duplicates":
+            frame = frame.drop_duplicates()
+        elif step.operation == "drop_missing":
+            frame = frame.dropna()
+        elif step.operation == "rename_column":
+            if not step.column or step.column not in frame.columns or not step.value:
+                raise HTTPException(422, "Choose an existing column and enter its new name.")
+            if step.value in frame.columns and step.value != step.column:
+                raise HTTPException(422, "A column with that name already exists.")
+            frame = frame.rename(columns={step.column: step.value})
+        elif step.operation == "cast_numeric":
+            if not step.column or step.column not in frame.columns:
+                raise HTTPException(422, "Choose an existing column to convert.")
+            frame[step.column] = pd.to_numeric(frame[step.column], errors="coerce")
+        else:
+            raise HTTPException(422, f"Unsupported operation: {step.operation}")
+    info = dataframe_info(frame)
+    with db() as conn:
+        number = int(conn.execute("SELECT COALESCE(MAX(number),0)+1 FROM versions WHERE dataset_id=?", (dataset_id,)).fetchone()[0])
+    version_id = str(uuid.uuid4())
+    target_dir = root / "datasets" / dataset_id / "versions" / f"v{number:04d}"
+    target_dir.mkdir(parents=True, exist_ok=False)
+    artifact = target_dir / "data.csv"
+    frame.to_csv(artifact, index=False)
+    stamp = now()
+    relative = artifact.relative_to(root).as_posix()
+    with db() as conn:
+        conn.execute("""INSERT INTO versions(id,dataset_id,number,label,kind,parent_id,relative_path,sha256,row_count,
+            column_count,schema_json,created_at,description) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (version_id,dataset_id,number,f"v{number} · Processed","processed",parent_id,relative,checksum(artifact),
+             info["rows"],info["columns"],json.dumps(info["schema"],ensure_ascii=False),stamp,payload.description))
+        conn.execute("UPDATE datasets SET active_version_id=?,row_count=?,column_count=?,schema_json=?,updated_at=? WHERE id=?",
+                     (version_id,info["rows"],info["columns"],json.dumps(info["schema"],ensure_ascii=False),stamp,dataset_id))
+        conn.execute("UPDATE projects SET updated_at=? WHERE id=?",(stamp,dataset["project_id"]))
+    return {"id":version_id,"dataset_id":dataset_id,"number":number,"label":f"v{number} · Processed","kind":"processed",
+            "parent_id":parent_id,"row_count":info["rows"],"column_count":info["columns"],"sha256":checksum(artifact),"created_at":stamp}
+
+
+@app.get("/api/datasets/{dataset_id}/profile")
+def profile_dataset(dataset_id: str, version_id: str | None = None):
+    version, _, frame = read_version(dataset_id, version_id)
+    columns=[]
+    for name in frame.columns:
+        series=frame[name]
+        item={"name":str(name),"type":str(series.dtype),"missing":int(series.isna().sum()),"unique":int(series.nunique(dropna=True))}
+        if pd.api.types.is_numeric_dtype(series):
+            values=series.dropna()
+            item.update({"mean":round(float(values.mean()),4) if len(values) else None,"median":round(float(values.median()),4) if len(values) else None,
+                         "min":float(values.min()) if len(values) else None,"max":float(values.max()) if len(values) else None})
+        columns.append(item)
+    cells=max(int(frame.size),1)
+    missing=sum(int(frame[c].isna().sum()) for c in frame.columns)
+    return {"version_id":version["id"],"rows":int(len(frame)),"columns":int(len(frame.columns)),"missing_cells":missing,
+            "missing_percent":round(missing/cells*100,2),"duplicate_rows":int(frame.duplicated().sum()),"fields":columns}
+
+
+@app.get("/api/datasets/{dataset_id}/export")
+def export_dataset(dataset_id: str, version_id: str | None = None):
+    version, artifact, frame = read_version(dataset_id, version_id)
+    dataset, _ = get_dataset(dataset_id)
+    # Export a spreadsheet-safe copy while preserving the immutable stored artifact.
+    for col in frame.select_dtypes(include=["object", "string"]).columns:
+        frame[col] = frame[col].map(lambda value: "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value)
+    filename = Path(dataset["original_filename"]).stem + ("_" + version["label"].split(" · ")[0] if version["number"] > 1 else "") + ".csv"
+    content = frame.to_csv(index=False).encode("utf-8-sig")
+    from fastapi.responses import Response
+    return Response(content, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+init_db()
+
+from app.api import archive as archive_api
+
+archive_api.configure(DB_PATH, PROJECTS_ROOT)
+app.include_router(archive_api.router)
+
+from app.api import analysis as analysis_api
+
+analysis_api.configure(db, get_dataset, read_version)
+app.include_router(analysis_api.router)
+
+from app.api import ml as ml_api
+
+ml_api.configure(db, get_dataset, read_version, project_path)
+app.include_router(ml_api.router)
