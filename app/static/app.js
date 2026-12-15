@@ -151,33 +151,7 @@ function render() {
 }
 
 function renderPrep() {
-  const dataset = state.datasets.find((item) => item.id === state.datasetId);
-  if (!state.projectId || !dataset) {
-    content.innerHTML = heading("PREP & TRANSFORM", "Choose a dataset", "Select a dataset before creating an immutable processed version.") +
-      empty("No active dataset", "Import or select a dataset in the Data Hub.", '<button class="btn primary" id="prep-open-data">Open Data Hub</button>');
-    $("#prep-open-data")?.addEventListener("click", () => setPage("data"));
-    return;
-  }
-
-  content.innerHTML = heading(
-    "PREP & TRANSFORM",
-    esc(dataset.name),
-    `Create a new version from the active source. Version v${esc(dataset.active_version_number || 1)} stays unchanged.`,
-    '<button class="btn" id="prep-versions">Version history</button><button class="btn primary" id="prep-create">＋ Create processed version</button>'
-  ) + `
-    <div class="stats-row">
-      <div class="stat-card"><small>Active version</small><strong>v${esc(dataset.active_version_number || 1)}</strong></div>
-      <div class="stat-card"><small>Rows</small><strong>${Number(dataset.row_count).toLocaleString()}</strong></div>
-      <div class="stat-card"><small>Columns</small><strong>${dataset.column_count}</strong></div>
-      <div class="stat-card"><small>Saved versions</small><strong>${dataset.version_count}</strong></div>
-    </div>
-    <section class="panel"><div class="panel-title"><div><h2>Version-safe processing</h2><p>Each operation writes a new file and checksum, linked to its parent version.</p></div></div>
-      <div class="button-row"><span class="tag original">Original preserved</span><span class="text-green">● Changes are saved as a separate version</span></div>
-      <p class="help">Available operations include duplicate removal, missing-value row removal, numeric conversion, and column rename.</p>
-    </section>
-  `;
-  $("#prep-create")?.addEventListener("click", () => showPrep(dataset.id));
-  $("#prep-versions")?.addEventListener("click", () => showVersions(dataset.id));
+  PybiPreparationUI.render(pageContext());
 }
 
 function pageContext() {
@@ -447,6 +421,7 @@ function renderData() {
       "Browse datasets, switch versions, and keep imported source files intact.",
       `
         <button class="btn" id="back-hub">← Projects</button>
+        <button class="btn" id="open-explorer">⊞ Project Explorer</button>
         <button class="btn primary" id="open-import">＋ Add datasets</button>
       `
     ) +
@@ -520,6 +495,7 @@ function renderData() {
     `;
 
   $("#back-hub")?.addEventListener("click", () => setPage("hub"));
+  $("#open-explorer")?.addEventListener("click", showProjectExplorer);
   $("#open-import")?.addEventListener("click", openImport);
   $("#dataset-search")?.addEventListener("input", (e) => loadDatasets(e.target.value));
   wireDropTarget("#data-empty-dropzone", (files) => {
@@ -561,9 +537,81 @@ function renderData() {
   );
 
   $("#show-profile")?.addEventListener("click", () => showProfile(state.datasetId));
-  $("#show-prep")?.addEventListener("click", () => showPrep(state.datasetId));
+  $("#show-prep")?.addEventListener("click", () => setPage("prep"));
   $("#edit-dataset")?.addEventListener("click", renameDataset);
   $("#delete-dataset")?.addEventListener("click", deleteDataset);
+}
+
+// ---------------------------------------------------------------------------
+// Project Explorer (datasets + a placeholder view of other project assets)
+// ---------------------------------------------------------------------------
+
+function showProjectExplorer() {
+  const project = currentProject();
+  if (!project) return;
+
+  const datasetRows = state.datasets
+    .map(
+      (d) => `
+        <div class="explorer-row ${d.id === state.datasetId ? "active" : ""}" data-explorer-dataset="${d.id}">
+          <span class="explorer-icon">▤</span>
+          <div class="explorer-row-main">
+            <strong title="${esc(d.name)}">${esc(d.name)}</strong>
+            <small>v${d.active_version_number || 1} · ${Number(d.row_count).toLocaleString()} rows</small>
+          </div>
+          ${d.id === state.datasetId ? `<span class="explorer-check">✓</span>` : ""}
+        </div>
+      `
+    )
+    .join("");
+
+  // These categories aren't tracked yet (no models/visualizations/dashboards/reports
+  // data exists), so they're shown as empty placeholders rather than invented content.
+  const assetFolders = [
+    { icon: "⚗", label: "Models" },
+    { icon: "▥", label: "Visualizations" },
+    { icon: "▦", label: "Dashboards" },
+    { icon: "▧", label: "Reports" },
+  ]
+    .map(
+      (f) => `
+        <div class="explorer-row explorer-folder">
+          <span class="explorer-icon">${f.icon}</span>
+          <div class="explorer-row-main">
+            <strong>${f.label}</strong>
+            <small>Not yet available</small>
+          </div>
+        </div>
+      `
+    )
+    .join("");
+
+  showModal(
+    "Project Explorer",
+    esc(project.name),
+    `
+      <div class="explorer-section">
+        <h3 class="section-label">Datasets</h3>
+        ${datasetRows || `<p class="help">No datasets yet.</p>`}
+      </div>
+      <div class="explorer-section">
+        <h3 class="section-label">Project assets</h3>
+        ${assetFolders}
+      </div>
+    `,
+    "",
+    true
+  );
+
+  $$("[data-explorer-dataset]").forEach((row) =>
+    row.addEventListener("click", () => {
+      state.datasetId = row.dataset.explorerDataset;
+      localStorage.setItem("pybi.dataset", state.datasetId);
+      closeModal();
+      renderData();
+      updateCrumb();
+    })
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1156,79 +1204,6 @@ async function showProfile(id) {
 }
 
 // ---------------------------------------------------------------------------
-// Prep / transform (create a processed version)
-// ---------------------------------------------------------------------------
-
-function showPrep(id) {
-  const dataset = state.datasets.find((d) => d.id === id);
-  if (!dataset) return;
-
-  const columns = dataset.schema.map((c) => `<option>${esc(c.name)}</option>`).join("");
-
-  showModal(
-    "Create processed version",
-    "Each operation reads the selected parent and saves a new immutable version.",
-    `
-      <div class="form-field">
-        <label>Operation</label>
-        <select class="select" id="operation">
-          <option value="drop_duplicates">Drop exact duplicates</option>
-          <option value="drop_missing">Drop rows with missing values</option>
-          <option value="cast_numeric">Convert column to numeric</option>
-          <option value="rename_column">Rename a column</option>
-        </select>
-      </div>
-      <div class="form-field">
-        <label>Column (when needed)</label>
-        <select class="select" id="operation-column">${columns}</select>
-      </div>
-      <div class="form-field" id="rename-value-field" style="display:none">
-        <label>New column name</label>
-        <input class="input" id="rename-value">
-      </div>
-      <div class="form-field">
-        <label>Description</label>
-        <input class="input" id="operation-description" value="Processed dataset">
-      </div>
-      <p class="help">The source artifact remains unchanged. New version files use a new path and checksum.</p>
-    `,
-    `
-      <button class="btn" data-close>Cancel</button>
-      <button class="btn primary" id="save-version">Save new version</button>
-    `,
-    true
-  );
-
-  $("#operation").addEventListener("change", () => {
-    $("#rename-value-field").style.display =
-      $("#operation").value === "rename_column" ? "grid" : "none";
-  });
-
-  $("#save-version").addEventListener("click", async () => {
-    const operation = $("#operation").value;
-    const item = { operation, column: $("#operation-column").value };
-    if (operation === "rename_column") item.value = $("#rename-value").value;
-
-    try {
-      await api(`/api/datasets/${id}/versions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          description: $("#operation-description").value,
-          operations: [item],
-        }),
-      });
-      toast("New processed version saved; parent preserved");
-      closeModal();
-      await loadDatasets();
-      showVersions(id);
-    } catch (e) {
-      toast(e.message, true);
-    }
-  });
-}
-
-// ---------------------------------------------------------------------------
 // Dataset rename / delete (modals instead of window.prompt / confirm)
 // ---------------------------------------------------------------------------
 
@@ -1551,4 +1526,4 @@ window.addEventListener("keydown", (e) => {
     localStorage.removeItem("pybi.project");
     render();
   }
-})();   
+})();

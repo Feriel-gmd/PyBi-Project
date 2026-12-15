@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from app.services.preparation import apply_pipeline, preview_records, quality_report
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -69,6 +70,20 @@ def init_db() -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_datasets_project ON datasets(project_id);
         CREATE INDEX IF NOT EXISTS idx_versions_dataset ON versions(dataset_id, number);
+        CREATE TABLE IF NOT EXISTS preparation_runs (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          dataset_id TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+          input_version_id TEXT NOT NULL,
+          output_version_id TEXT NOT NULL,
+          operations_json TEXT NOT NULL,
+          fitted_json TEXT NOT NULL,
+          metrics_json TEXT NOT NULL,
+          status TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_preparation_runs_dataset
+          ON preparation_runs(dataset_id, created_at DESC);
         """)
 
 
@@ -94,14 +109,44 @@ class ImportConfirm(BaseModel):
 
 class VersionOperation(BaseModel):
     operation: str
+    params: dict[str, Any] = Field(default_factory=dict)
     column: str | None = None
-    value: str | None = None
+    value: Any | None = None
 
 
-class VersionCreate(BaseModel):
+class PipelineRequest(BaseModel):
     parent_version_id: str | None = None
-    description: str = Field(default="Processed version", max_length=200)
     operations: list[VersionOperation] = Field(min_length=1, max_length=20)
+
+
+class VersionCreate(PipelineRequest):
+    description: str = Field(default="Processed version", max_length=200)
+
+
+def normalize_pipeline(operations: list[VersionOperation]) -> list[dict[str, Any]]:
+    normalized = []
+    aliases = {
+        "drop_missing": ("fill_missing", {"strategy": "drop_rows"}),
+        "cast_numeric": ("cast_type", {"target": "float"}),
+        "rename_column": ("manage_columns", {"action": "rename"}),
+    }
+    for step in operations:
+        operation = step.operation
+        params = dict(step.params)
+        if operation in aliases:
+            operation, defaults = aliases[operation]
+            params = {**defaults, **params}
+        if step.column is not None:
+            params.setdefault("column", step.column)
+        if step.value is not None:
+            if step.operation == "rename_column":
+                params.setdefault("to", step.value)
+            else:
+                params.setdefault("value", step.value)
+        if step.operation == "rename_column" and step.column:
+            params.setdefault("from", step.column)
+        normalized.append({"operation": operation, "params": params})
+    return normalized
 
 
 def clean_name(value: str) -> str:
@@ -461,43 +506,104 @@ def create_version(dataset_id: str, payload: VersionCreate):
     dataset, root = get_dataset(dataset_id)
     parent_id = payload.parent_version_id or dataset["active_version_id"]
     parent, _, frame = read_version(dataset_id, parent_id)
-    for step in payload.operations:
-        if step.operation == "drop_duplicates":
-            frame = frame.drop_duplicates()
-        elif step.operation == "drop_missing":
-            frame = frame.dropna()
-        elif step.operation == "rename_column":
-            if not step.column or step.column not in frame.columns or not step.value:
-                raise HTTPException(422, "Choose an existing column and enter its new name.")
-            if step.value in frame.columns and step.value != step.column:
-                raise HTTPException(422, "A column with that name already exists.")
-            frame = frame.rename(columns={step.column: step.value})
-        elif step.operation == "cast_numeric":
-            if not step.column or step.column not in frame.columns:
-                raise HTTPException(422, "Choose an existing column to convert.")
-            frame[step.column] = pd.to_numeric(frame[step.column], errors="coerce")
-        else:
-            raise HTTPException(422, f"Unsupported operation: {step.operation}")
+    before_quality = quality_report(frame)
+    operations = normalize_pipeline(payload.operations)
+    try:
+        frame, applied = apply_pipeline(frame, operations)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     info = dataframe_info(frame)
     with db() as conn:
         number = int(conn.execute("SELECT COALESCE(MAX(number),0)+1 FROM versions WHERE dataset_id=?", (dataset_id,)).fetchone()[0])
     version_id = str(uuid.uuid4())
     target_dir = root / "datasets" / dataset_id / "versions" / f"v{number:04d}"
-    target_dir.mkdir(parents=True, exist_ok=False)
-    artifact = target_dir / "data.csv"
-    frame.to_csv(artifact, index=False)
     stamp = now()
-    relative = artifact.relative_to(root).as_posix()
-    with db() as conn:
-        conn.execute("""INSERT INTO versions(id,dataset_id,number,label,kind,parent_id,relative_path,sha256,row_count,
-            column_count,schema_json,created_at,description) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (version_id,dataset_id,number,f"v{number} · Processed","processed",parent_id,relative,checksum(artifact),
-             info["rows"],info["columns"],json.dumps(info["schema"],ensure_ascii=False),stamp,payload.description))
-        conn.execute("UPDATE datasets SET active_version_id=?,row_count=?,column_count=?,schema_json=?,updated_at=? WHERE id=?",
-                     (version_id,info["rows"],info["columns"],json.dumps(info["schema"],ensure_ascii=False),stamp,dataset_id))
-        conn.execute("UPDATE projects SET updated_at=? WHERE id=?",(stamp,dataset["project_id"]))
+    run_id = str(uuid.uuid4())
+    try:
+        target_dir.mkdir(parents=True, exist_ok=False)
+        artifact = target_dir / "data.csv"
+        temporary_artifact = target_dir / ".data.csv.tmp"
+        frame.to_csv(temporary_artifact, index=False)
+        temporary_artifact.replace(artifact)
+        relative = artifact.relative_to(root).as_posix()
+        metrics = {"before": before_quality, "after": quality_report(frame)}
+        schema_json = json.dumps(info["schema"], ensure_ascii=False)
+        operations_json = json.dumps(operations, ensure_ascii=False, default=str)
+        fitted_json = json.dumps(applied, ensure_ascii=False, default=str)
+        metrics_json = json.dumps(metrics, ensure_ascii=False, default=str)
+        with db() as conn:
+            conn.execute("""INSERT INTO versions(id,dataset_id,number,label,kind,parent_id,relative_path,sha256,row_count,
+                column_count,schema_json,created_at,description) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (version_id,dataset_id,number,f"v{number} · Processed","processed",parent_id,relative,checksum(artifact),
+                 info["rows"],info["columns"],schema_json,stamp,payload.description))
+            conn.execute("UPDATE datasets SET active_version_id=?,row_count=?,column_count=?,schema_json=?,updated_at=? WHERE id=?",
+                         (version_id,info["rows"],info["columns"],schema_json,stamp,dataset_id))
+            conn.execute("UPDATE projects SET updated_at=? WHERE id=?",(stamp,dataset["project_id"]))
+            conn.execute("""INSERT INTO preparation_runs(
+                id,project_id,dataset_id,input_version_id,output_version_id,
+                operations_json,fitted_json,metrics_json,status,created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (run_id,dataset["project_id"],dataset_id,parent_id,version_id,
+                 operations_json,fitted_json,metrics_json,"completed",stamp))
+    except Exception:
+        shutil.rmtree(target_dir, ignore_errors=True)
+        raise
     return {"id":version_id,"dataset_id":dataset_id,"number":number,"label":f"v{number} · Processed","kind":"processed",
-            "parent_id":parent_id,"row_count":info["rows"],"column_count":info["columns"],"sha256":checksum(artifact),"created_at":stamp}
+            "parent_id":parent_id,"row_count":info["rows"],"column_count":info["columns"],"sha256":checksum(artifact),
+            "created_at":stamp,"run_id":run_id}
+
+
+@app.post("/api/datasets/{dataset_id}/pipeline/preview")
+def preview_pipeline(dataset_id: str, payload: PipelineRequest):
+    dataset, _ = get_dataset(dataset_id)
+    parent_id = payload.parent_version_id or dataset["active_version_id"]
+    parent, _, before_frame = read_version(dataset_id, parent_id)
+    operations = normalize_pipeline(payload.operations)
+    try:
+        after_frame, applied = apply_pipeline(before_frame, operations)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    duplicate_step = next((step for step in operations if step["operation"] == "drop_duplicates"), None)
+    duplicate_details = None
+    if duplicate_step:
+        duplicate_columns = duplicate_step["params"].get("columns") or None
+        duplicate_rows = before_frame.loc[
+            before_frame.duplicated(subset=duplicate_columns, keep=False)
+        ]
+        duplicate_groups = duplicate_rows.drop_duplicates(subset=duplicate_columns)
+        duplicate_details = {
+            "groups": int(len(duplicate_groups)),
+            "rows": int(len(duplicate_rows)),
+            "sample": preview_records(duplicate_rows, limit=20),
+        }
+    return {
+        "dataset_id": dataset_id,
+        "input_version_id": parent["id"],
+        "operations": applied,
+        "before": {"quality": quality_report(before_frame), "sample": preview_records(before_frame)},
+        "after": {"quality": quality_report(after_frame), "sample": preview_records(after_frame)},
+        "duplicate_groups": duplicate_details,
+        "sample_limit": 50,
+    }
+
+
+@app.get("/api/datasets/{dataset_id}/pipeline/history")
+def list_pipeline_history(dataset_id: str):
+    get_dataset(dataset_id)
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM preparation_runs WHERE dataset_id=? ORDER BY created_at DESC LIMIT 100",
+            (dataset_id,),
+        ).fetchall()
+    return [
+        {
+            **dict(row),
+            "operations": json.loads(row["operations_json"]),
+            "fitted": json.loads(row["fitted_json"]),
+            "metrics": json.loads(row["metrics_json"]),
+        }
+        for row in rows
+    ]
 
 
 @app.get("/api/datasets/{dataset_id}/profile")

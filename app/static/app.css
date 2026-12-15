@@ -971,6 +971,77 @@ tbody tr:last-child td {
 }
 
 /* ===========================================================================
+   Project Explorer
+   =========================================================================== */
+
+.explorer-section {
+  margin-bottom: 16px;
+}
+
+.explorer-section:last-child {
+  margin-bottom: 0;
+}
+
+.explorer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.explorer-row:hover {
+  background: var(--surface2);
+}
+
+.explorer-row.active {
+  background: var(--blue-soft);
+}
+
+.explorer-row.explorer-folder {
+  cursor: default;
+  opacity: .6;
+}
+
+.explorer-row.explorer-folder:hover {
+  background: transparent;
+}
+
+.explorer-icon {
+  font-size: 14px;
+  color: #8997ad;
+  width: 18px;
+  text-align: center;
+  flex: none;
+}
+
+.explorer-row-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.explorer-row-main strong {
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.explorer-row-main small {
+  color: var(--muted);
+  font-size: 9.5px;
+}
+
+.explorer-check {
+  margin-left: auto;
+  color: #7fb0ff;
+  font-weight: 700;
+  flex: none;
+}
+
+/* ===========================================================================
    Version list
    =========================================================================== */
 
@@ -1496,6 +1567,298 @@ tbody tr:last-child td {
 
 .lineage-version.active {
   border-color: var(--blue);
+}
+
+.code-inspector {
+  margin-top: 16px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface2);
+}
+
+.code-inspector summary {
+  padding: 11px 12px;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.code-inspector pre {
+  margin: 0;
+  padding: 14px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  background: var(--canvas);
+}
+
+.code-inspector code {
+  color: var(--text);
+  font: 12px/1.6 var(--mono);
+  white-space: pre;
+}
+
+.code-inspector .help {
+  margin: 0;
+  padding: 0 12px 12px;
+}
+
+/* Shared preparation and transformation workspaces */
+.prep-panel {
+  padding: 0;
+}
+
+.prep-tabs {
+  display: flex;
+  gap: 8px;
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.prep-tab {
+  min-height: 38px;
+  flex: 1;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface2);
+  color: var(--muted);
+  text-align: left;
+  padding: 8px 12px;
+}
+
+.prep-tab.active {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+  color: var(--text);
+}
+
+.prep-intro {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px;
+}
+
+.prep-intro h2,
+.prep-preview h3 {
+  margin: 0 0 5px;
+  font-size: 14px;
+}
+
+.prep-intro p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.prep-source {
+  min-width: min(290px, 45%);
+  margin: 0;
+}
+
+.prep-builder {
+  display: grid;
+  grid-template-columns: minmax(270px, .9fr) minmax(320px, 1.1fr);
+  gap: 14px;
+  padding: 0 16px 16px;
+}
+
+.prep-config,
+.prep-pipeline {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.prep-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 10px;
+  margin-bottom: 10px;
+}
+
+.prep-parameter {
+  min-width: 0;
+}
+
+.prep-parameter .textarea {
+  min-height: 70px;
+}
+
+.prep-step-list,
+.prep-history-list {
+  display: grid;
+  gap: 8px;
+}
+
+.prep-step {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface2);
+}
+
+.prep-step-number {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--blue-soft);
+  color: #c5d9ff;
+  font: 11px var(--mono);
+}
+
+.prep-step-content {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 3px;
+}
+
+.prep-step-content strong {
+  font-size: 11px;
+}
+
+.prep-step-content small {
+  overflow: hidden;
+  color: var(--muted);
+  font: 9px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prep-history-controls,
+.prep-actions {
+  margin-top: 11px;
+}
+
+.prep-description {
+  margin-top: 12px;
+}
+
+.prep-actions > button {
+  flex: 1;
+}
+
+.prep-no-steps {
+  margin: 0;
+  padding: 12px 0;
+  font-size: 11px;
+}
+
+.prep-code {
+  margin: 0 16px 16px;
+}
+
+.prep-preview,
+.prep-history-panel {
+  margin-top: 14px;
+}
+
+.prep-quality-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin-bottom: 14px;
+}
+
+.prep-quality-card {
+  display: grid;
+  gap: 4px;
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface2);
+}
+
+.prep-quality-card small,
+.prep-quality-card span {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.prep-quality-card strong {
+  font-size: 13px;
+}
+
+.prep-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.prep-table {
+  max-height: 420px;
+  overflow: auto;
+}
+
+.prep-table table {
+  min-width: max-content;
+}
+
+.prep-table td,
+.prep-table th {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prep-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.prep-history-row > div:first-child {
+  display: grid;
+  gap: 3px;
+}
+
+.prep-history-row small {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+@media (max-width: 850px) {
+  .prep-builder,
+  .prep-preview-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .prep-intro {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .prep-source {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 520px) {
+  .prep-tabs,
+  .prep-quality-grid {
+    grid-template-columns: 1fr;
+    flex-direction: column;
+  }
+
+  .prep-fields {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 850px) {

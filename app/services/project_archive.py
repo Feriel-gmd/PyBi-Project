@@ -100,10 +100,19 @@ def build_project_archive(
                 "SELECT * FROM ml_predictions WHERE run_id=? ORDER BY created_at", (run["id"],)
             ).fetchall()
             model_predictions[run["id"]] = [dict(row) for row in predictions]
+        preparation_table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='preparation_runs'"
+        ).fetchone()
+        preparation_runs = []
+        if preparation_table:
+            preparation_runs = [dict(row) for row in connection.execute(
+                "SELECT * FROM preparation_runs WHERE project_id=? ORDER BY created_at",
+                (project_id,),
+            ).fetchall()]
 
         manifest: dict[str, Any] = {
             "format": "pybi-project-archive",
-            "version": 2,
+            "version": 3,
             "project": {
                 "id": project["id"],
                 "name": project["name"],
@@ -115,6 +124,7 @@ def build_project_archive(
             "dashboards": dashboards,
             "analysis_runs": analysis_runs,
             "ml_runs": [],
+            "preparation_runs": preparation_runs,
         }
         payloads: list[tuple[str, Path]] = []
 
@@ -231,7 +241,7 @@ def import_project_archive(
             raise ValueError("The archive manifest is invalid.") from error
 
         archive_version = manifest.get("version")
-        if manifest.get("format") != "pybi-project-archive" or archive_version not in {1, 2}:
+        if manifest.get("format") != "pybi-project-archive" or archive_version not in {1, 2, 3}:
             raise ValueError("This project archive format is not supported.")
         project = manifest.get("project")
         datasets = manifest.get("datasets")
@@ -332,8 +342,8 @@ def import_project_archive(
                                       "format": file_format, "active_version_id": active_id,
                                       "versions": prepared_versions})
 
-        prepared_resources = {"dashboards": [], "analysis_runs": [], "ml_runs": []}
-        if archive_version == 2:
+        prepared_resources = {"dashboards": [], "analysis_runs": [], "ml_runs": [], "preparation_runs": []}
+        if archive_version in {2, 3}:
             dataset_map = {dataset["id"]: dataset for dataset in prepared_datasets}
             version_dataset = {
                 version["id"]: dataset["id"]
@@ -343,9 +353,11 @@ def import_project_archive(
             dashboards = manifest.get("dashboards", [])
             analysis_runs = manifest.get("analysis_runs", [])
             ml_runs = manifest.get("ml_runs", [])
-            if any(not isinstance(value, list) for value in (dashboards, analysis_runs, ml_runs)):
+            preparation_runs = manifest.get("preparation_runs", [])
+            if any(not isinstance(value, list) for value in (dashboards, analysis_runs, ml_runs, preparation_runs)):
                 raise ValueError("Analytical resource metadata in the archive is invalid.")
-            if len(dashboards) > 5000 or len(analysis_runs) > 10000 or len(ml_runs) > 1000:
+            if (len(dashboards) > 5000 or len(analysis_runs) > 10000 or len(ml_runs) > 1000
+                    or len(preparation_runs) > 10000):
                 raise ValueError("The archive contains too many analytical resources.")
 
             for dashboard in dashboards:
@@ -393,6 +405,37 @@ def import_project_archive(
                 prepared_resources["analysis_runs"].append({
                     "id": run_id, "dataset_id": dataset_id, "version_id": version_id,
                     "kind": kind, "result_json": json.dumps(result, ensure_ascii=False),
+                    "created_at": created_at,
+                })
+
+            for record in preparation_runs:
+                try:
+                    run_id = str(uuid.UUID(record["id"]))
+                    dataset_id = str(uuid.UUID(record["dataset_id"]))
+                    input_version_id = str(uuid.UUID(record["input_version_id"]))
+                    output_version_id = str(uuid.UUID(record["output_version_id"]))
+                    operations = json.loads(record["operations_json"])
+                    fitted = json.loads(record["fitted_json"])
+                    metrics = json.loads(record["metrics_json"])
+                    created_at = str(record["created_at"])
+                except (KeyError, ValueError, TypeError, json.JSONDecodeError) as error:
+                    raise ValueError("Preparation history in the archive is invalid.") from error
+                if (dataset_id not in dataset_map
+                        or version_dataset.get(input_version_id) != dataset_id
+                        or version_dataset.get(output_version_id) != dataset_id
+                        or not isinstance(operations, list) or not 1 <= len(operations) <= 20
+                        or not isinstance(fitted, list) or len(fitted) != len(operations)
+                        or not isinstance(metrics, dict)):
+                    raise ValueError("Preparation history references invalid versions or parameters.")
+                prepared_resources["preparation_runs"].append({
+                    "id": run_id,
+                    "dataset_id": dataset_id,
+                    "input_version_id": input_version_id,
+                    "output_version_id": output_version_id,
+                    "operations_json": json.dumps(operations, ensure_ascii=False),
+                    "fitted_json": json.dumps(fitted, ensure_ascii=False),
+                    "metrics_json": json.dumps(metrics, ensure_ascii=False),
+                    "status": str(record.get("status", "completed")),
                     "created_at": created_at,
                 })
 
@@ -535,6 +578,16 @@ def import_project_archive(
                     "INSERT INTO analysis_runs(id,project_id,dataset_id,version_id,kind,result_json,created_at) VALUES(?,?,?,?,?,?,?)",
                     (run["id"], project_id, run["dataset_id"], run["version_id"], run["kind"], run["result_json"], run["created_at"]),
                 )
+            for run in prepared_resources["preparation_runs"]:
+                connection.execute(
+                    """INSERT INTO preparation_runs(
+                    id,project_id,dataset_id,input_version_id,output_version_id,
+                    operations_json,fitted_json,metrics_json,status,created_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                    (run["id"], project_id, run["dataset_id"], run["input_version_id"],
+                     run["output_version_id"], run["operations_json"], run["fitted_json"],
+                     run["metrics_json"], run["status"], run["created_at"]),
+                )
             for model, relative_path in staged_models:
                 connection.execute(
                     """INSERT INTO ml_runs(id,project_id,dataset_id,version_id,name,task,algorithm,target,
@@ -558,5 +611,6 @@ def import_project_archive(
             "datasets": len(prepared_datasets), "created_at": project.get("created_at"),
             "dashboards": len(prepared_resources["dashboards"]),
             "analysis_runs": len(prepared_resources["analysis_runs"]),
+            "preparation_runs": len(prepared_resources["preparation_runs"]),
             "ml_runs": len(prepared_resources["ml_runs"]),
             "quarantined_models": len(staged_models)}
