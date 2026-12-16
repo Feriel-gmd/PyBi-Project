@@ -1,0 +1,52 @@
+:root {
+  color-scheme: dark;
+  --bg: #0c0e14;
+  --panel: #141824;
+  --panel-2: #1a2030;
+  --border: #293247;
+  --text: #f2f4fb;
+  --muted: #9aa5bb;
+  --accent: #8b7cff;
+  --accent-2: #5e8bff;
+  --danger: #ff737d;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; display: grid; place-items: center;
+  padding: 24px; background: radial-gradient(ellipse at top, #1b2040 0, var(--bg) 55%);
+  color: var(--text); font: 15px/1.5 Inter, ui-sans-serif, system-ui, sans-serif;
+}
+.card {
+  width: min(100%, 430px); padding: 34px; border: 1px solid var(--border);
+  border-radius: 22px; background: rgba(20,24,36,.96); box-shadow: 0 24px 80px #0008;
+}
+.brand { text-align: center; margin-bottom: 26px; }
+.logo {
+  width: 48px; height: 48px; margin: 0 auto 14px; display: grid; place-items: center;
+  border-radius: 15px; background: linear-gradient(135deg,var(--accent),var(--accent-2));
+  font-weight: 800; font-size: 20px;
+}
+h1 { margin: 0 0 6px; font-size: 25px; letter-spacing: -.6px; }
+.subtitle, .muted { color: var(--muted); }
+.subtitle { margin: 0; }
+form { display: grid; gap: 15px; }
+label { display: grid; gap: 7px; color: #dce2f1; font-size: 13px; font-weight: 600; }
+input {
+  width: 100%; border: 1px solid var(--border); border-radius: 11px; padding: 12px 13px;
+  background: #0e121c; color: var(--text); outline: none; font: inherit;
+}
+input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px #8b7cff22; }
+button, .button {
+  display: inline-flex; justify-content: center; align-items: center; width: 100%;
+  border: 0; border-radius: 11px; padding: 12px 16px; cursor: pointer;
+  color: white; background: linear-gradient(100deg,var(--accent),var(--accent-2));
+  font: inherit; font-weight: 700; text-decoration: none;
+}
+button:disabled { opacity: .55; cursor: wait; }
+.message { min-height: 22px; margin: 12px 0 0; color: var(--muted); font-size: 13px; }
+.message.error { color: var(--danger); }
+.links { display: flex; justify-content: space-between; gap: 12px; margin-top: 18px; font-size: 13px; }
+a { color: #b9b1ff; text-decoration: none; }
+a:hover { text-decoration: underline; }
+.app-card { width: min(100%, 680px); }
+.profile { margin: 20px 0; padding: 16px; border-radius: 13px; background: var(--panel-2); }

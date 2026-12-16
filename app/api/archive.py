@@ -7,7 +7,9 @@ from pathlib import Path
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
+from app.auth_scope import current_user_id, require_project_owner
 from app.services.project_archive import build_project_archive, import_project_archive
 
 router = APIRouter(prefix="/api/projects", tags=["project archives"])
@@ -32,6 +34,7 @@ def _storage() -> tuple[Path, Path]:
 @router.get("/{project_id}/archive")
 def export_project(project_id: str):
     database_path, projects_root = _storage()
+    require_project_owner(project_id)
     try:
         archive_path = build_project_archive(project_id, database_path, projects_root)
     except LookupError as error:
@@ -56,7 +59,13 @@ async def import_project(file: UploadFile = File(...)):
     if len(content) > 250 * 1024 * 1024:
         raise HTTPException(413, "Project archives are limited to 250 MB.")
     try:
-        return import_project_archive(content, database_path, projects_root)
+        return await run_in_threadpool(
+            import_project_archive,
+            content,
+            database_path,
+            projects_root,
+            owner_id=current_user_id(),
+        )
     except FileExistsError as error:
         raise HTTPException(409, str(error)) from error
     except ValueError as error:

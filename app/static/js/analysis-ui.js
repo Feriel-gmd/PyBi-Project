@@ -37,6 +37,23 @@
     document.querySelector("#go-to-data")?.addEventListener("click", () => context.setPage("data"));
   }
 
+  function currentTheme() {
+    return document.body.classList.contains("light") ? "light" : "dark";
+  }
+
+  function renderPlotlyFigure(container, figure) {
+    if (!container) return;
+    if (!global.Plotly || typeof global.Plotly.newPlot !== "function") {
+      container.innerHTML = '<p class="muted">Plotly library is still loading. Click Generate chart to retry.</p>';
+      return;
+    }
+    global.Plotly.newPlot(container, figure.data || [], figure.layout || {}, {
+      responsive: true,
+      displaylogo: false,
+      modeBarButtonsToRemove: ["lasso2d", "select2d"],
+    });
+  }
+
   async function renderEda(context) {
     const dataset = activeDataset(context);
     if (!context.state.projectId || !dataset) {
@@ -44,57 +61,526 @@
       return;
     }
 
+    let pendingEdit = null;
+    try {
+      pendingEdit = JSON.parse(sessionStorage.getItem("pybi.dashboardChartEdit") || "null");
+      if (pendingEdit?.datasetId !== dataset.id) pendingEdit = null;
+    } catch {
+      sessionStorage.removeItem("pybi.dashboardChartEdit");
+    }
+    const selectedVersionId = pendingEdit?.panel?.version_id || dataset.active_version_id;
+
     context.content.innerHTML = context.heading(
       "EDA & VIZ STUDIO", escapeHtml(dataset.name),
       `Active version v${escapeHtml(dataset.active_version_number || 1)}`
-    ) + '<div class="panel"><p class="muted">Loading dataset distributions…</p></div>';
+    ) + '<div class="panel"><p class="muted">Loading dataset schema and distributions…</p></div>';
 
     try {
-      const data = await context.api(`/api/datasets/${dataset.id}/eda?version_id=${encodeURIComponent(dataset.active_version_id)}`);
+      const data = await context.api(`/api/datasets/${dataset.id}/eda?version_id=${encodeURIComponent(selectedVersionId)}`);
       if (context.state.page !== "eda") return;
-      const columns = Object.keys(data.distributions);
-      const options = columns.map((name) => `<option>${escapeHtml(name)}</option>`).join("");
+
+      const fields = data.fields && data.fields.length
+        ? data.fields
+        : [
+            ...(data.numeric_columns || []).map((name) => ({ name, semantic_type: "numerical" })),
+            ...(data.datetime_columns || []).map((name) => ({ name, semantic_type: "datetime" })),
+            ...(data.categorical_columns || []).map((name) => ({ name, semantic_type: "categorical" })),
+          ];
+      const numericFields = fields.filter((f) => f.semantic_type === "numerical").map((f) => f.name);
+      const categoricalFields = fields.filter((f) => f.semantic_type === "categorical").map((f) => f.name);
+      const datetimeFields = fields.filter((f) => f.semantic_type === "datetime").map((f) => f.name);
+      const allFields = fields.map((f) => f.name);
+
+      const defaultType =
+        categoricalFields.length && numericFields.length ? "bar"
+        : datetimeFields.length && numericFields.length ? "line"
+        : numericFields.length ? "histogram"
+        : "bar";
+
       context.content.innerHTML = context.heading(
         "EDA & VIZ STUDIO", escapeHtml(dataset.name),
-        `${Number(data.rows).toLocaleString()} rows · version ${escapeHtml(dataset.active_version_number || 1)}`
+        `${Number(data.rows).toLocaleString()} rows · version ${escapeHtml(dataset.active_version_number || 1)} · Interactive Plotly studio`
       ) + `
         <div class="stats-row">
-          <div class="stat-card"><small>Rows</small><strong>${Number(data.rows).toLocaleString()}</strong></div>
-          <div class="stat-card"><small>Numeric fields</small><strong>${data.numeric_columns.length}</strong></div>
-          <div class="stat-card"><small>Categorical fields</small><strong>${data.categorical_columns.length}</strong></div>
-          <div class="stat-card"><small>Active version</small><strong>v${escapeHtml(dataset.active_version_number || 1)}</strong></div>
+          <div class="stat-card"><small>Rows (filtered)</small><strong id="eda-filtered-row-count">${Number(data.rows).toLocaleString()}</strong></div>
+          <div class="stat-card"><small>Numerical fields</small><strong>${numericFields.length}</strong></div>
+          <div class="stat-card"><small>Categorical fields</small><strong>${categoricalFields.length}</strong></div>
+          <div class="stat-card"><small>Date / Time fields</small><strong>${datetimeFields.length}</strong></div>
         </div>
         <section class="panel">
-          <div class="panel-title"><div><h2>Chart builder</h2><p>Inspect a field distribution and save it to a dashboard.</p></div></div>
-          <div class="chart-controls">
-            <div class="form-field"><label for="eda-column">Column</label><select id="eda-column" class="select">${options}</select></div>
-            <div class="form-field"><label for="dashboard-name">Dashboard name</label><input id="dashboard-name" class="input" placeholder="Sales overview"></div>
-            <button id="save-eda-chart" class="btn primary">Save chart</button>
+          <div class="panel-title">
+            <div>
+              <h2>Interactive chart builder</h2>
+              <p>Select a chart type, compatible variables, aggregation, and display settings.</p>
+            </div>
+            <div class="button-row">
+              <button id="generate-eda-chart" class="btn">↻ Refresh chart</button>
+            </div>
           </div>
-          <div id="eda-chart-panel" class="chart-panel"></div>
+
+          <div class="viz-builder-grid">
+            <div class="form-field">
+              <label for="chart-type">Chart type</label>
+              <select id="chart-type" class="select">
+                <option value="bar">Bar chart</option>
+                <option value="line">Line chart</option>
+                <option value="pie">Pie chart</option>
+                <option value="scatter">Scatter plot</option>
+                <option value="histogram">Histogram</option>
+                <option value="box">Box plot</option>
+                <option value="heatmap">Correlation heatmap</option>
+              </select>
+            </div>
+            <div class="form-field" id="field-x-wrap">
+              <label for="chart-x" id="label-chart-x">X-axis / Category</label>
+              <select id="chart-x" class="select"></select>
+            </div>
+            <div class="form-field" id="field-y-wrap">
+              <label for="chart-y" id="label-chart-y">Y-axis / Value</label>
+              <select id="chart-y" class="select"></select>
+            </div>
+            <div class="form-field" id="field-agg-wrap">
+              <label for="chart-agg">Aggregation</label>
+              <select id="chart-agg" class="select">
+                <option value="mean">Mean</option>
+                <option value="sum">Sum</option>
+                <option value="count">Count</option>
+                <option value="median">Median</option>
+                <option value="min">Minimum</option>
+                <option value="max">Maximum</option>
+                <option value="none">Raw values (no aggregation)</option>
+              </select>
+            </div>
+            <div class="form-field" id="field-color-wrap">
+              <label for="chart-color">Color / Group (optional)</label>
+              <select id="chart-color" class="select"></select>
+            </div>
+            <div class="form-field" id="field-bins-wrap" hidden>
+              <label for="chart-bins">Histogram bins</label>
+              <input id="chart-bins" class="input" type="number" min="4" max="80" value="20">
+            </div>
+          </div>
+
+          <div class="viz-filter-section">
+            <div class="panel-title"><div><h3>Filters and KPIs</h3><p>Charts, KPI values, the preview table, and export use the same filtered rows.</p></div>
+              <button class="btn" id="export-filtered-data" type="button">Export filtered CSV</button></div>
+            <div class="viz-filter-grid">
+              <div class="form-field"><label for="filter-category-field">Category field</label>
+                <select id="filter-category-field" class="select"><option value="">No category filter</option>${categoricalFields.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}</select>
+              </div>
+              <div class="form-field"><label for="filter-category-values">Category values (empty means all)</label>
+                <select id="filter-category-values" class="select" multiple size="3" aria-label="Select category values"></select>
+              </div>
+              <div class="form-field"><label for="filter-number-field">Numeric range</label>
+                <select id="filter-number-field" class="select"><option value="">No numeric filter</option>${numericFields.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}</select>
+                <div class="viz-filter-bounds"><input id="filter-number-min" class="input" type="number" step="any" placeholder="Minimum"><input id="filter-number-max" class="input" type="number" step="any" placeholder="Maximum"></div>
+              </div>
+              <div class="form-field"><label for="filter-date-field">Date range</label>
+                <select id="filter-date-field" class="select"><option value="">No date filter</option>${datetimeFields.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}</select>
+                <div class="viz-filter-bounds"><input id="filter-date-start" class="input" type="date" aria-label="Date from"><input id="filter-date-end" class="input" type="date" aria-label="Date to"></div>
+              </div>
+              <div class="form-field"><label for="kpi-column">KPI field</label>
+                <select id="kpi-column" class="select"><option value="">Row count</option>${numericFields.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}</select>
+              </div>
+              <fieldset class="viz-kpi-options"><legend>KPI calculations</legend>
+                ${["count", "sum", "mean", "min", "max", "std"].map((metric) => `<label class="check-option"><input type="checkbox" data-kpi-aggregation value="${metric}" ${metric === "count" ? "checked" : ""}><span>${metric === "std" ? "Std dev" : metric[0].toUpperCase() + metric.slice(1)}</span></label>`).join("")}
+              </fieldset>
+            </div>
+            <div class="button-row viz-filter-actions"><button class="btn primary" id="apply-eda-filters" type="button">Apply selection</button><button class="btn" id="clear-eda-filters" type="button">Clear filters</button></div>
+          </div>
+
+          <div class="form-field" id="field-heatmap-wrap" hidden>
+            <label>Numerical columns for correlation heatmap (choose 2+)</label>
+            <div class="check-list" id="heatmap-columns">
+              ${numericFields.map((name, idx) => `<label class="check-option"><input type="checkbox" value="${escapeHtml(name)}" data-heatmap-col ${idx < 8 ? "checked" : ""}><span>${escapeHtml(name)}</span></label>`).join("") || '<p class="muted">No numerical columns available.</p>'}
+            </div>
+          </div>
+
+          <details class="viz-display-details">
+            <summary>Display settings (title, axis labels, legend) &amp; save to dashboard</summary>
+            <div class="viz-display-grid">
+              <div class="form-field"><label for="chart-title">Chart title</label><input id="chart-title" class="input" placeholder="Auto-generated title"></div>
+              <div class="form-field"><label for="chart-xlabel">X-axis label</label><input id="chart-xlabel" class="input" placeholder="Default column name"></div>
+              <div class="form-field"><label for="chart-ylabel">Y-axis label</label><input id="chart-ylabel" class="input" placeholder="Default metric label"></div>
+              <div class="form-field viz-legend-toggle"><label class="check-option"><input id="chart-legend" type="checkbox" checked><span>Show legend</span></label></div>
+            </div>
+            <div class="chart-controls">
+              <div class="form-field"><label for="dashboard-name">Save to Dashboard Studio as</label><input id="dashboard-name" class="input" placeholder="e.g. Revenue by region"></div>
+              <button id="save-eda-chart" class="btn primary">Save chart</button>
+            </div>
+          </details>
+
+          <div id="eda-chart-guidance" class="viz-guidance" hidden></div>
+          <div id="eda-chart-warnings"></div>
+          <div id="eda-plotly-chart" class="viz-plotly-box"></div>
         </section>
-        <section class="panel"><div class="panel-title"><div><h2>Numeric correlation</h2><p>Pearson correlation for numeric fields in this version.</p></div></div>${correlationTable(data.correlations)}</section>
+        <section class="panel"><div class="panel-title"><div><h2>Filtered data preview</h2><p id="eda-preview-summary">Showing the first rows from the active selection.</p></div></div>
+          <div id="eda-kpi-cards" class="stats-row"></div><div id="eda-filtered-table" class="table-wrap"></div></section>
+        <section class="panel"><div class="panel-title"><div><h2>Numeric correlation matrix</h2><p>Pearson correlation for numerical fields in the current filtered selection.</p></div></div><div id="eda-correlations">${correlationTable(data.correlations)}</div></section>
       `;
 
-      const select = document.querySelector("#eda-column");
-      const draw = () => {
-        const name = select.value;
-        const distribution = data.distributions[name];
-        document.querySelector("#eda-chart-panel").innerHTML = `
-          <div class="panel-title"><div><h3>${escapeHtml(name)}</h3><p>${distribution.kind === "numeric" ? "Histogram" : "Most frequent values"}</p></div></div>
-          ${renderBars(distribution.labels, distribution.values)}
-        `;
-      };
-      select.addEventListener("change", draw);
-      draw();
+      const typeSelect = document.querySelector("#chart-type");
+      const xSelect = document.querySelector("#chart-x");
+      const ySelect = document.querySelector("#chart-y");
+      const aggSelect = document.querySelector("#chart-agg");
+      const colorSelect = document.querySelector("#chart-color");
+      const binsInput = document.querySelector("#chart-bins");
+      const guidanceBox = document.querySelector("#eda-chart-guidance");
+      const warningsBox = document.querySelector("#eda-chart-warnings");
+      const plotBox = document.querySelector("#eda-plotly-chart");
+      const categoryField = document.querySelector("#filter-category-field");
+      const categoryValues = document.querySelector("#filter-category-values");
+      const numberField = document.querySelector("#filter-number-field");
+      const dateField = document.querySelector("#filter-date-field");
+      const kpiColumn = document.querySelector("#kpi-column");
+
+      let lastRendered = null;
+
+      function setOptions(selectEl, items, includeEmptyLabel = "", preferred = "") {
+        const previous = selectEl.value;
+        const opts = [];
+        if (includeEmptyLabel) {
+          opts.push(`<option value="">${escapeHtml(includeEmptyLabel)}</option>`);
+        }
+        items.forEach((name) => opts.push(`<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`));
+        selectEl.innerHTML = opts.join("");
+        if (previous && items.includes(previous)) {
+          selectEl.value = previous;
+        } else if (preferred && items.includes(preferred)) {
+          selectEl.value = preferred;
+        } else if (items.length && !includeEmptyLabel) {
+          selectEl.value = items[0];
+        } else {
+          selectEl.value = "";
+        }
+      }
+
+      function selectedFilters() {
+        const filters = [];
+        const selectedCategories = [...categoryValues.selectedOptions].map((option) => option.value);
+        if (categoryField.value && selectedCategories.length) {
+          filters.push({ column: categoryField.value, kind: "categorical", values: selectedCategories });
+        }
+        const minimum = document.querySelector("#filter-number-min").value;
+        const maximum = document.querySelector("#filter-number-max").value;
+        if (numberField.value && (minimum !== "" || maximum !== "")) {
+          filters.push({ column: numberField.value, kind: "numerical", min: minimum || null, max: maximum || null });
+        }
+        const start = document.querySelector("#filter-date-start").value;
+        const end = document.querySelector("#filter-date-end").value;
+        if (dateField.value && (start || end)) {
+          filters.push({ column: dateField.value, kind: "datetime", start: start || null, end: end || null });
+        }
+        return filters;
+      }
+
+      function selectedKpis() {
+        return [...document.querySelectorAll("[data-kpi-aggregation]:checked")].map((input) => ({
+          column: kpiColumn.value || null,
+          aggregation: input.value,
+        }));
+      }
+
+      function renderFilteredPreview(response) {
+        const rowCount = document.querySelector("#eda-filtered-row-count");
+        if (rowCount) rowCount.textContent = Number(response.filtered_rows || 0).toLocaleString();
+        const summary = document.querySelector("#eda-preview-summary");
+        if (summary) summary.textContent = `Showing ${Math.min(50, response.filtered_rows || 0).toLocaleString()} of ${Number(response.filtered_rows || 0).toLocaleString()} filtered rows.`;
+        const kpiBox = document.querySelector("#eda-kpi-cards");
+        kpiBox.innerHTML = (response.kpis || []).map((item) => `
+          <div class="stat-card"><small>${escapeHtml(item.label)}</small><strong>${item.value == null ? "—" : Number(item.value).toLocaleString(undefined, { maximumFractionDigits: 3 })}</strong></div>
+        `).join("") || '<p class="muted">Select KPI calculations to show summary cards.</p>';
+        const table = document.querySelector("#eda-filtered-table");
+        const records = response.sample || [];
+        if (!records.length) {
+          table.innerHTML = '<p class="muted">No records match the current selection.</p>';
+          return;
+        }
+        const columns = Object.keys(records[0]);
+        table.innerHTML = `<table><thead><tr>${columns.map((name) => `<th>${escapeHtml(name)}</th>`).join("")}</tr></thead><tbody>${records.map((record) => `<tr>${columns.map((name) => `<td>${escapeHtml(record[name] ?? "—")}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+      }
+
+      function refreshCategoryOptions() {
+        const choices = data.category_options?.[categoryField.value] || [];
+        categoryValues.innerHTML = choices.map((value) => `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>`).join("");
+      }
+
+      function syncKpiOptions() {
+        document.querySelectorAll("[data-kpi-aggregation]").forEach((input) => {
+          input.disabled = input.value !== "count" && !kpiColumn.value;
+        });
+      }
+
+      function syncControlsForChartType() {
+        const chartType = typeSelect.value;
+        const xWrap = document.querySelector("#field-x-wrap");
+        const yWrap = document.querySelector("#field-y-wrap");
+        const aggWrap = document.querySelector("#field-agg-wrap");
+        const colorWrap = document.querySelector("#field-color-wrap");
+        const binsWrap = document.querySelector("#field-bins-wrap");
+        const heatmapWrap = document.querySelector("#field-heatmap-wrap");
+        const xLabelEl = document.querySelector("#label-chart-x");
+        const yLabelEl = document.querySelector("#label-chart-y");
+
+        xWrap.hidden = chartType === "heatmap";
+        yWrap.hidden = chartType === "histogram" || chartType === "heatmap";
+        aggWrap.hidden = !["bar", "line", "pie"].includes(chartType);
+        colorWrap.hidden = ["pie", "heatmap", "box"].includes(chartType);
+        binsWrap.hidden = chartType !== "histogram";
+        heatmapWrap.hidden = chartType !== "heatmap";
+
+        // Aggregation options: "none" only applies to line charts.
+        [...aggSelect.options].forEach((opt) => {
+          opt.hidden = opt.value === "none" && chartType !== "line";
+        });
+        if (aggSelect.value === "none" && chartType !== "line") {
+          aggSelect.value = numericFields.length ? "mean" : "count";
+        }
+        if (!numericFields.length && ["bar", "line", "pie"].includes(chartType)) {
+          aggSelect.value = "count";
+        }
+
+        if (chartType === "bar") {
+          xLabelEl.textContent = "Category / X-axis";
+          yLabelEl.textContent = "Value / Y-axis";
+          const xChoices = [...categoricalFields, ...datetimeFields, ...numericFields];
+          setOptions(xSelect, xChoices, "", categoricalFields[0] || xChoices[0] || "");
+          setOptions(ySelect, numericFields, aggSelect.value === "count" ? "Row count" : "", numericFields[0] || "");
+          setOptions(colorSelect, categoricalFields, "None");
+        } else if (chartType === "line") {
+          xLabelEl.textContent = "Time / Sequence (X-axis)";
+          yLabelEl.textContent = "Value (Y-axis)";
+          const xChoices = [...datetimeFields, ...numericFields, ...categoricalFields];
+          setOptions(xSelect, xChoices, "", datetimeFields[0] || xChoices[0] || "");
+          setOptions(ySelect, numericFields, aggSelect.value === "count" ? "Row count" : "", numericFields[0] || "");
+          setOptions(colorSelect, categoricalFields, "None");
+        } else if (chartType === "pie") {
+          xLabelEl.textContent = "Category slices";
+          yLabelEl.textContent = "Slice value";
+          const xChoices = categoricalFields.length ? categoricalFields : allFields;
+          setOptions(xSelect, xChoices, "", xChoices[0] || "");
+          setOptions(ySelect, numericFields, aggSelect.value === "count" ? "Row count" : "", numericFields[0] || "");
+        } else if (chartType === "scatter") {
+          xLabelEl.textContent = "X-axis (numerical or date)";
+          yLabelEl.textContent = "Y-axis (numerical)";
+          const xChoices = [...numericFields, ...datetimeFields];
+          setOptions(xSelect, xChoices, "", xChoices[0] || "");
+          setOptions(ySelect, numericFields, "", numericFields[1] || numericFields[0] || "");
+          setOptions(colorSelect, allFields, "None");
+        } else if (chartType === "histogram") {
+          xLabelEl.textContent = "Numerical field";
+          setOptions(xSelect, numericFields, "", numericFields[0] || "");
+          setOptions(colorSelect, categoricalFields, "None");
+        } else if (chartType === "box") {
+          xLabelEl.textContent = "Group by (optional category)";
+          yLabelEl.textContent = "Numerical field (Y-axis)";
+          setOptions(xSelect, categoricalFields, "No grouping", categoricalFields[0] || "");
+          setOptions(ySelect, numericFields, "", numericFields[0] || "");
+        }
+      }
+
+      function validateSelection() {
+        const chartType = typeSelect.value;
+        if (chartType === "histogram" && !numericFields.length) {
+          return "Histograms require at least one numerical column. Use a Bar chart for categorical fields, or convert a column type in Profiler.";
+        }
+        if (chartType === "box" && !numericFields.length) {
+          return "Box plots require at least one numerical column.";
+        }
+        if (chartType === "scatter" && (!numericFields.length || numericFields.length + datetimeFields.length < 2 && numericFields.length < 1)) {
+          return "Scatter plots require a numerical Y-axis column and a numerical or date/time X-axis column.";
+        }
+        if (chartType === "scatter" && (!xSelect.value || !ySelect.value)) {
+          return "Select both an X-axis (numerical/date) and a Y-axis (numerical) column for a scatter plot.";
+        }
+        if (chartType === "heatmap") {
+          const cols = [...document.querySelectorAll("[data-heatmap-col]:checked")].map((el) => el.value);
+          if (numericFields.length < 2) {
+            return "Correlation heatmaps require at least two numerical columns in the dataset.";
+          }
+          if (cols.length < 2) {
+            return "Select at least two numerical columns for the correlation heatmap.";
+          }
+        }
+        if (["bar", "line", "pie"].includes(chartType) && aggSelect.value !== "count" && !ySelect.value) {
+          return `Choose a numerical value column for '${aggSelect.value}', or switch Aggregation to Count.`;
+        }
+        return "";
+      }
+
+      function collectConfig() {
+        const chartType = typeSelect.value;
+        const heatmapCols = [...document.querySelectorAll("[data-heatmap-col]:checked")].map((el) => el.value);
+        return {
+          version_id: selectedVersionId,
+          chart_type: chartType,
+          x: chartType === "heatmap" ? null : (xSelect.value || null),
+          y: ["histogram", "heatmap"].includes(chartType) ? null : (ySelect.value || null),
+          color: ["pie", "heatmap", "box"].includes(chartType) ? null : (colorSelect.value || null),
+          columns: chartType === "heatmap" ? heatmapCols : [],
+          aggregation: aggSelect.value,
+          bins: Number(binsInput.value) || 20,
+          title: document.querySelector("#chart-title").value.trim(),
+          x_label: document.querySelector("#chart-xlabel").value.trim(),
+          y_label: document.querySelector("#chart-ylabel").value.trim(),
+          show_legend: document.querySelector("#chart-legend").checked,
+          theme: currentTheme(),
+          filters: selectedFilters(),
+          kpis: selectedKpis(),
+        };
+      }
+
+      async function drawChart() {
+        const guidance = validateSelection();
+        warningsBox.innerHTML = "";
+        if (guidance) {
+          guidanceBox.hidden = false;
+          guidanceBox.textContent = guidance;
+          plotBox.innerHTML = "";
+          lastRendered = null;
+          return;
+        }
+        guidanceBox.hidden = true;
+        const config = collectConfig();
+        try {
+          const response = await context.api(`/api/datasets/${dataset.id}/charts`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(config),
+          });
+          if (context.state.page !== "eda" || context.state.datasetId !== dataset.id) return;
+          lastRendered = { config, response };
+          warningsBox.innerHTML = (response.warnings || [])
+            .map((note) => `<div class="preview-warning">ⓘ ${escapeHtml(note)}</div>`)
+            .join("");
+          renderFilteredPreview(response);
+          const exportButton = document.querySelector("#export-filtered-data");
+          if (exportButton) exportButton.disabled = !response.filtered_rows;
+          if (response.figure) {
+            renderPlotlyFigure(plotBox, response.figure);
+          } else {
+            plotBox.innerHTML = `<p class="muted">${escapeHtml(response.empty_message || "No chart data is available.")}</p>`;
+          }
+          const correlations = document.querySelector("#eda-correlations");
+          if (correlations) correlations.innerHTML = correlationTable(response.correlations || {});
+        } catch (error) {
+          guidanceBox.hidden = false;
+          guidanceBox.textContent = error.message;
+          plotBox.innerHTML = "";
+          lastRendered = null;
+        }
+      }
+
+      typeSelect.value = defaultType;
+      syncControlsForChartType();
+      if (pendingEdit?.datasetId === dataset.id) {
+        const config = pendingEdit.panel.chart_config || {};
+        typeSelect.value = config.chart_type || defaultType;
+        syncControlsForChartType();
+        for (const [element, value] of [[xSelect, config.x], [ySelect, config.y], [colorSelect, config.color]]) {
+          if ([...element.options].some((option) => option.value === value)) element.value = value;
+        }
+        if ([...aggSelect.options].some((option) => option.value === config.aggregation)) aggSelect.value = config.aggregation;
+        binsInput.value = config.bins || 20;
+        document.querySelector("#chart-title").value = config.title || "";
+        document.querySelector("#chart-xlabel").value = config.x_label || "";
+        document.querySelector("#chart-ylabel").value = config.y_label || "";
+        document.querySelector("#chart-legend").checked = config.show_legend !== false;
+        const categoryFilter = (pendingEdit.panel.filters || []).find((filter) => filter.kind === "categorical");
+        if (categoryFilter) {
+          categoryField.value = categoryFilter.column;
+          refreshCategoryOptions();
+          [...categoryValues.options].forEach((option) => { option.selected = categoryFilter.values.includes(option.value); });
+        }
+        const numericFilter = (pendingEdit.panel.filters || []).find((filter) => filter.kind === "numerical");
+        if (numericFilter) {
+          numberField.value = numericFilter.column;
+          document.querySelector("#filter-number-min").value = numericFilter.min ?? "";
+          document.querySelector("#filter-number-max").value = numericFilter.max ?? "";
+        }
+        const dateFilter = (pendingEdit.panel.filters || []).find((filter) => filter.kind === "datetime");
+        if (dateFilter) {
+          dateField.value = dateFilter.column;
+          document.querySelector("#filter-date-start").value = dateFilter.start ?? "";
+          document.querySelector("#filter-date-end").value = dateFilter.end ?? "";
+        }
+        const selectedMetrics = new Set((pendingEdit.panel.kpis || []).map((kpi) => kpi.aggregation));
+        kpiColumn.value = pendingEdit.panel.kpis?.[0]?.column || "";
+        document.querySelectorAll("[data-kpi-aggregation]").forEach((input) => { input.checked = selectedMetrics.has(input.value); });
+        syncKpiOptions();
+        document.querySelector("#dashboard-name").value = pendingEdit.dashboardName || "";
+        document.querySelector("#save-eda-chart").textContent = "Update report chart";
+      }
+
+      typeSelect.addEventListener("change", () => {
+        syncControlsForChartType();
+        drawChart();
+      });
+      aggSelect.addEventListener("change", () => {
+        syncControlsForChartType();
+        drawChart();
+      });
+      [xSelect, ySelect, colorSelect, binsInput, document.querySelector("#chart-legend")].forEach((el) => {
+        el.addEventListener("change", drawChart);
+      });
+      document.querySelector("#heatmap-columns")?.addEventListener("change", drawChart);
+      ["#chart-title", "#chart-xlabel", "#chart-ylabel"].forEach((selector) => {
+        document.querySelector(selector)?.addEventListener("change", drawChart);
+      });
+      document.querySelector("#generate-eda-chart").addEventListener("click", drawChart);
+      categoryField.addEventListener("change", refreshCategoryOptions);
+      kpiColumn.addEventListener("change", syncKpiOptions);
+      syncKpiOptions();
+      document.querySelector("#apply-eda-filters").addEventListener("click", drawChart);
+      document.querySelector("#clear-eda-filters").addEventListener("click", () => {
+        categoryField.value = "";
+        categoryValues.innerHTML = "";
+        numberField.value = "";
+        document.querySelector("#filter-number-min").value = "";
+        document.querySelector("#filter-number-max").value = "";
+        dateField.value = "";
+        document.querySelector("#filter-date-start").value = "";
+        document.querySelector("#filter-date-end").value = "";
+        drawChart();
+      });
+      document.querySelector("#export-filtered-data").addEventListener("click", async () => {
+        try {
+          await context.download(`/api/datasets/${dataset.id}/filtered-export`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ version_id: selectedVersionId, filters: selectedFilters() }),
+          });
+        } catch (error) {
+          context.toast(error.message, true);
+        }
+      });
+
+      await drawChart();
 
       document.querySelector("#save-eda-chart").addEventListener("click", async () => {
         const name = document.querySelector("#dashboard-name").value.trim();
         if (!name) return context.toast("Enter a dashboard name", true);
-        const column = select.value;
-        const distribution = data.distributions[column];
+        if (!lastRendered) return context.toast("Generate a valid chart before saving", true);
+        const { config } = lastRendered;
         try {
-          await context.api("/api/dashboards", {
+          if (pendingEdit?.datasetId === dataset.id) {
+            await context.api(`/api/dashboards/${pendingEdit.dashboardId}/charts/${pendingEdit.chartIndex}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                dataset_id: dataset.id,
+                version_id: config.version_id,
+                chart_config: config,
+                filters: config.filters,
+                kpis: config.kpis,
+              }),
+            });
+            sessionStorage.removeItem("pybi.dashboardChartEdit");
+            context.toast("Dashboard chart updated");
+            context.setPage("dashboards");
+            return;
+          }
+          const saved = await context.api("/api/dashboards", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -103,14 +589,13 @@
               config: {
                 dataset_id: dataset.id,
                 version_id: data.version_id,
-                column,
-                chart_kind: distribution.kind,
-                labels: distribution.labels,
-                values: distribution.values,
+                chart_config: config,
+                filters: config.filters,
+                kpis: config.kpis,
               },
             }),
           });
-          context.toast("Chart saved to Dashboard Studio");
+          context.toast(`Chart saved to report (${saved.panel_count} panel${saved.panel_count === 1 ? "" : "s"})`);
           document.querySelector("#dashboard-name").value = "";
         } catch (error) {
           context.toast(error.message, true);

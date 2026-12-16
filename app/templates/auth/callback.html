@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Verifying · PyBI Studio</title>
+  <link rel="stylesheet" href="/static/auth/styles.css">
+</head>
+<body>
+  <main class="auth-card">
+    <header class="auth-brand">
+      <div class="auth-logo" aria-hidden="true">P</div>
+      <h1>Verifying your account</h1>
+      <p id="message" class="auth-subtitle" role="status" aria-live="polite">Please wait…</p>
+    </header>
+    <div id="actions" class="auth-links" hidden><a href="/login">Back to sign in</a><a href="/signup">Create account</a></div>
+  </main>
+  <script type="module">
+    import {
+      completeAuthCallback,
+      formatAuthError,
+      initializeDemoProjects,
+      redirectToProjectHub,
+      redirectToSampleProjects,
+      validateSessionWithServer,
+    } from "/static/auth/auth.js";
+
+    const message = document.querySelector("#message");
+    const actions = document.querySelector("#actions");
+    try {
+      const { session, type } = await completeAuthCallback();
+      if (!session) throw new Error("No verified session was returned. Open the link from your email again or sign in.");
+      if (type === "recovery") {
+        sessionStorage.removeItem("pybi.pendingSignup");
+        message.textContent = "Session verified. Redirecting to password reset…";
+        setTimeout(() => window.location.replace("/reset-password"), 600);
+      } else {
+        if (!(await validateSessionWithServer(session))) {
+          throw new Error("Email verified, but the PyBI API could not validate your session. Check the Supabase project settings, then sign in.");
+        }
+        if (type === "signup" || sessionStorage.getItem("pybi.pendingSignup") === "true") {
+          await initializeDemoProjects(session);
+          sessionStorage.removeItem("pybi.pendingSignup");
+          message.textContent = "Email verified. Opening your sample projects…";
+          setTimeout(redirectToSampleProjects, 350);
+        } else {
+          message.textContent = "Email verified. Opening PyBI Studio…";
+          setTimeout(redirectToProjectHub, 350);
+        }
+      }
+    } catch (error) {
+      message.className = "auth-message error";
+      message.textContent = formatAuthError(error, "We couldn’t verify this session. Try opening the email link again or sign in.");
+      actions.hidden = false;
+    }
+  </script>
+</body>
+</html>

@@ -12,6 +12,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from app.auth_scope import require_project_owner
 from app.services.model_training import train_model
 
 router = APIRouter(tags=["machine learning"])
@@ -192,6 +193,7 @@ def create_model_run(payload: ModelRunRequest):
 @router.get("/api/projects/{project_id}/ml/runs")
 def list_model_runs(project_id: str):
     database, _, _, _ = _services()
+    require_project_owner(project_id)
     with database() as connection:
         rows = connection.execute(
             "SELECT * FROM ml_runs WHERE project_id=? ORDER BY created_at DESC LIMIT 100",
@@ -214,10 +216,10 @@ def predict_with_model(run_id: str, payload: PredictionRequest):
         run = connection.execute("SELECT * FROM ml_runs WHERE id=?", (run_id,)).fetchone()
     if run is None:
         raise HTTPException(404, "Experiment not found.")
+    project_root = project_path(run["project_id"]).resolve()
     if run["artifact_status"] != "trusted":
         raise HTTPException(423, "This model artifact is quarantined and cannot run.")
 
-    project_root = project_path(run["project_id"]).resolve()
     artifact = (project_root / run["artifact_path"]).resolve()
     if project_root not in artifact.parents or not artifact.is_file() or artifact.is_symlink():
         raise HTTPException(410, "The model artifact is missing or unsafe.")

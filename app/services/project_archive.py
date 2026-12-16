@@ -200,8 +200,12 @@ def import_project_archive(
     archive_bytes: bytes,
     database_path: Path,
     projects_root: Path,
+    *,
+    owner_id: str,
 ) -> dict[str, Any]:
     """Validate a ZIP completely, then stage and register the project atomically."""
+    if not owner_id.strip():
+        raise ValueError("An account owner is required to import a project archive.")
     if not archive_bytes or len(archive_bytes) > MAX_ARCHIVE_BYTES:
         raise ValueError("The project archive is empty or larger than the 250 MB limit.")
 
@@ -547,9 +551,12 @@ def import_project_archive(
         staging_path.rename(final_path)
         with _connect(database_path) as connection:
             connection.execute(
-                "INSERT INTO projects(id,name,description,folder_name,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                """INSERT INTO projects(
+                    id,name,description,folder_name,created_at,updated_at,owner_id
+                ) VALUES(?,?,?,?,?,?,?)""",
                 (project_id, project_name, str(project.get("description", ""))[:500], folder_name,
-                 str(project.get("created_at") or stamp), str(stamp or project.get("created_at"))),
+                 str(project.get("created_at") or stamp), str(stamp or project.get("created_at")),
+                 owner_id),
             )
             for dataset in prepared_datasets:
                 connection.execute(

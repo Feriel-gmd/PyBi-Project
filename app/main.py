@@ -6,30 +6,61 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from app.services.preparation import apply_pipeline, preview_records, quality_report
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from fastapi import Request
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+
+from app.auth import get_current_user
+from app.auth_config import get_auth_settings
+from app.auth_scope import (
+    claim_legacy_projects,
+    configure as configure_ownership,
+    current_user_id,
+    require_dataset_owner,
+    require_project_owner,
+    reset_current_user,
+    set_current_user,
+)
+from app.services.preparation import apply_pipeline, preview_records, quality_report, visualization_summary
+from app.services.schema_utils import apply_schema_types, build_schema, infer_semantic_type
+from app.copilot.router import router as copilot_router
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = Path(os.environ.get("PYBI_HOME", ROOT / "storage")).expanduser().resolve()
 PROJECTS_ROOT = DATA_ROOT / "projects"
 DB_PATH = DATA_ROOT / "catalog.sqlite3"
 MAX_UPLOAD = 50 * 1024 * 1024
+MAX_PENDING_BYTES = 250 * 1024 * 1024
+MAX_PENDING_TOKENS = 100
+PENDING_TTL_SECONDS = 30 * 60
 SUPPORTED = {".csv", ".xlsx", ".xls"}
 PENDING: dict[str, dict[str, Any]] = {}
 
-app = FastAPI(title="PyBI Studio API", version="0.1.0")
+# Set False only for a local demo; keep True for authenticated workspaces.
+AUTH_REQUIRED = True
+LOCAL_TEST_USER_ID = "local-test-user"
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="PyBI Studio API", version="0.1.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=ROOT / "app" / "static"), name="static")
 templates = Jinja2Templates(directory=ROOT / "app" / "templates")
 
@@ -52,7 +83,8 @@ def init_db() -> None:
         conn.executescript("""
         CREATE TABLE IF NOT EXISTS projects (
           id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
-          folder_name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+          folder_name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+          owner_id TEXT
         );
         CREATE TABLE IF NOT EXISTS datasets (
           id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -84,12 +116,17 @@ def init_db() -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_preparation_runs_dataset
           ON preparation_runs(dataset_id, created_at DESC);
+        CREATE TABLE IF NOT EXISTS demo_project_instances (
+          owner_id TEXT NOT NULL,
+          demo_key TEXT NOT NULL,
+          project_id TEXT NOT NULL UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+          PRIMARY KEY(owner_id, demo_key)
+        );
         """)
-
-
-@app.on_event("startup")
-def startup() -> None:
-    init_db()
+        project_columns = {row[1] for row in conn.execute("PRAGMA table_info(projects)")}
+        if "owner_id" not in project_columns:
+            conn.execute("ALTER TABLE projects ADD COLUMN owner_id TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_id)")
 
 
 class ProjectCreate(BaseModel):
@@ -161,8 +198,12 @@ def safe_filename(name: str) -> str:
 
 
 def project_path(project_id: str) -> Path:
+    owner_id = current_user_id()
     with db() as conn:
-        row = conn.execute("SELECT folder_name FROM projects WHERE id=?", (project_id,)).fetchone()
+        row = conn.execute(
+            "SELECT folder_name FROM projects WHERE id=? AND owner_id=?",
+            (project_id, owner_id),
+        ).fetchone()
     if row is None:
         raise HTTPException(404, "Project not found.")
     candidate = (PROJECTS_ROOT / row["folder_name"]).resolve()
@@ -181,8 +222,10 @@ def make_project(name: str, description: str = "") -> dict[str, Any]:
     stamp = now()
     try:
         with db() as conn:
-            conn.execute("INSERT INTO projects(id,name,description,folder_name,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                         (project_id, name, description.strip(), folder, stamp, stamp))
+            conn.execute("""INSERT INTO projects(
+                id,name,description,folder_name,created_at,updated_at,owner_id
+            ) VALUES(?,?,?,?,?,?,?)""",
+                (project_id, name, description.strip(), folder, stamp, stamp, current_user_id()))
     except Exception:
         shutil.rmtree(path, ignore_errors=True)
         raise
@@ -217,7 +260,7 @@ def parse_upload(filename: str, content: bytes, sheet_name: str | None = None) -
 
 
 def dataframe_info(frame: pd.DataFrame) -> dict[str, Any]:
-    schema = [{"name": str(col), "type": str(frame[col].dtype), "missing": int(frame[col].isna().sum())} for col in frame.columns]
+    schema = build_schema(frame)
     sample = frame.head(12).astype(object).where(pd.notna(frame.head(12)), None).to_dict(orient="records")
     # JSON conversion for timestamps and numpy scalar values.
     sample = json.loads(json.dumps(sample, default=str))
@@ -237,9 +280,92 @@ def checksum(path: Path) -> str:
     return digest.hexdigest()
 
 
+def purge_expired_imports(current_time: float | None = None) -> None:
+    current_time = time.monotonic() if current_time is None else current_time
+    for token, item in list(PENDING.items()):
+        created = item.get("created_monotonic")
+        if not isinstance(created, (int, float)) or current_time - created >= PENDING_TTL_SECONDS:
+            PENDING.pop(token, None)
+
+
+def ensure_pending_import_capacity(content_size: int) -> None:
+    purge_expired_imports()
+    pending_bytes = sum(len(item["content"]) for item in PENDING.values())
+    if len(PENDING) >= MAX_PENDING_TOKENS or pending_bytes + content_size > MAX_PENDING_BYTES:
+        raise HTTPException(
+            429,
+            "Pending import previews are full. Confirm your queued imports or wait for previews to expire.",
+        )
+
+
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
-    return templates.TemplateResponse(request=request, name="index.html", context={})
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={"auth_required": AUTH_REQUIRED},
+    )
+
+
+def render_auth_page(request: Request, page: str) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request=request,
+        name=f"auth/{page}.html",
+        context={},
+    )
+
+
+@app.get("/signup", response_class=HTMLResponse)
+def signup_page(request: Request):
+    return render_auth_page(request, "signup")
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request):
+    return render_auth_page(request, "login")
+
+
+@app.get("/forgot-password", response_class=HTMLResponse)
+def forgot_password_page(request: Request):
+    return render_auth_page(request, "forgot-password")
+
+
+@app.get("/reset-password", response_class=HTMLResponse)
+def reset_password_page(request: Request):
+    return render_auth_page(request, "reset-password")
+
+
+@app.get("/auth/callback", response_class=HTMLResponse)
+def auth_callback_page(request: Request):
+    return render_auth_page(request, "callback")
+
+
+@app.get("/api/auth/config")
+def auth_config():
+    settings = get_auth_settings()
+    if not settings.is_configured:
+        missing = []
+        if not settings.supabase_url.strip():
+            missing.append("SUPABASE_URL")
+        if not settings.supabase_publishable_key.strip():
+            missing.append("SUPABASE_PUBLISHABLE_KEY")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Authentication is not configured. Set {', '.join(missing)} in .env.",
+        )
+    return {
+        "supabaseUrl": settings.supabase_url.rstrip("/"),
+        "supabasePublishableKey": settings.supabase_publishable_key,
+    }
+
+
+@app.get("/api/v1/auth/me")
+def auth_me(user: dict[str, Any] = Depends(get_current_user)):
+    return {
+        "id": user["sub"],
+        "email": user.get("email"),
+        "role": user.get("role"),
+    }
 
 
 @app.get("/api/health")
@@ -250,10 +376,12 @@ def health():
 @app.get("/api/projects")
 def list_projects(search: str = ""):
     term = f"%{search.strip()}%"
+    owner_id = current_user_id()
     with db() as conn:
         rows = conn.execute("""SELECT p.*, (SELECT COUNT(*) FROM datasets d WHERE d.project_id=p.id AND d.status='ready') datasets,
              (SELECT COUNT(*) FROM versions v JOIN datasets d ON d.id=v.dataset_id WHERE d.project_id=p.id) versions
-             FROM projects p WHERE p.name LIKE ? ORDER BY p.updated_at DESC""", (term,)).fetchall()
+             FROM projects p WHERE p.owner_id=? AND p.name LIKE ? ORDER BY p.updated_at DESC""",
+            (owner_id, term)).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -263,6 +391,23 @@ def create_project(payload: ProjectCreate):
         return make_project(payload.name, payload.description)
     except sqlite3.IntegrityError as exc:
         raise HTTPException(409, "A project with that name already exists.") from exc
+
+
+@app.post("/api/demo-projects/initialize")
+def initialize_demo_project_catalog():
+    from app.services.demo_projects import initialize_demo_projects
+
+    try:
+        projects = initialize_demo_projects(
+            current_user_id(),
+            database=db,
+            projects_root=PROJECTS_ROOT,
+            make_project=make_project,
+            parse_upload=parse_upload,
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return {"projects": projects}
 
 
 @app.get("/api/projects/{project_id}")
@@ -277,9 +422,11 @@ def get_project(project_id: str):
 
 @app.patch("/api/projects/{project_id}")
 def rename_project(project_id: str, payload: ProjectRename):
+    project_path(project_id)
     name = clean_name(payload.name)
     with db() as conn:
-        result = conn.execute("UPDATE projects SET name=?,updated_at=? WHERE id=?", (name, now(), project_id))
+        result = conn.execute("UPDATE projects SET name=?,updated_at=? WHERE id=? AND owner_id=?",
+                              (name, now(), project_id, current_user_id()))
         if not result.rowcount:
             raise HTTPException(404, "Project not found.")
         row = conn.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
@@ -308,13 +455,21 @@ async def preview_import(file: UploadFile = File(...), sheet_name: str | None = 
     content = await file.read(MAX_UPLOAD + 1)
     if len(content) > MAX_UPLOAD:
         raise HTTPException(413, "Each upload is limited to 50 MB.")
-    frame, sheets, selected_sheet = parse_upload(filename, content, sheet_name)
+    ensure_pending_import_capacity(len(content))
+    frame, sheets, selected_sheet = await run_in_threadpool(
+        parse_upload,
+        filename,
+        content,
+        sheet_name,
+    )
     if len(frame.columns) == 0:
         raise HTTPException(422, "The file has no columns.")
-    info = dataframe_info(frame)
+    info = await run_in_threadpool(dataframe_info, frame)
+    ensure_pending_import_capacity(len(content))
     token = str(uuid.uuid4())
     PENDING[token] = {"filename": filename, "content": content, "suffix": suffix, "sheet": selected_sheet,
-                      "encoding": selected_sheet if suffix != ".csv" else selected_sheet, "info": info, "created": now()}
+                      "owner_id": current_user_id(), "encoding": selected_sheet,
+                      "info": info, "created": now(), "created_monotonic": time.monotonic()}
     return {"token": token, "filename": filename, "format": suffix[1:].upper(), "size_bytes": len(content),
             "sheet": selected_sheet, "sheets": sheets, "encoding": selected_sheet if suffix != ".csv" else selected_sheet,
             **info}
@@ -322,11 +477,14 @@ async def preview_import(file: UploadFile = File(...), sheet_name: str | None = 
 
 @app.post("/api/import/confirm", status_code=201)
 def confirm_import(payload: ImportConfirm):
+    purge_expired_imports()
     items = []
     for token in payload.tokens:
         item = PENDING.get(token)
         if item is None:
             raise HTTPException(410, "An import preview expired. Preview the file again.")
+        if item.get("owner_id") != current_user_id():
+            raise HTTPException(404, "Import preview not found.")
         items.append((token, item))
 
     incoming_sources: set[tuple[str, str | None]] = set()
@@ -418,19 +576,25 @@ def confirm_import(payload: ImportConfirm):
 @app.get("/api/projects/{project_id}/datasets")
 def list_datasets(project_id: str, search: str = ""):
     project_path(project_id)
+    owner_id = current_user_id()
     with db() as conn:
         rows = conn.execute("""SELECT d.*, (SELECT COUNT(*) FROM versions v WHERE v.dataset_id=d.id) version_count,
             (SELECT number FROM versions v WHERE v.id=d.active_version_id) active_version_number
-            FROM datasets d WHERE d.project_id=? AND d.status='ready' AND d.name LIKE ? ORDER BY d.updated_at DESC""",
-            (project_id, f"%{search.strip()}%")).fetchall()
+            FROM datasets d JOIN projects p ON p.id=d.project_id
+            WHERE d.project_id=? AND p.owner_id=? AND d.status='ready' AND d.name LIKE ? ORDER BY d.updated_at DESC""",
+            (project_id, owner_id, f"%{search.strip()}%")).fetchall()
     return [{**dict(row), "schema": json.loads(row["schema_json"])} for row in rows]
 
 
 @app.patch("/api/datasets/{dataset_id}")
 def rename_dataset(dataset_id: str, name: str = Form(...)):
+    require_dataset_owner(dataset_id)
     name = clean_name(name)
     with db() as conn:
-        result = conn.execute("UPDATE datasets SET name=?,updated_at=? WHERE id=? AND status='ready'", (name, now(), dataset_id))
+        result = conn.execute("""UPDATE datasets SET name=?,updated_at=?
+            WHERE id=? AND status='ready' AND project_id IN
+            (SELECT id FROM projects WHERE owner_id=?)""",
+            (name, now(), dataset_id, current_user_id()))
         if not result.rowcount:
             raise HTTPException(404, "Dataset not found.")
         row = conn.execute("SELECT * FROM datasets WHERE id=?", (dataset_id,)).fetchone()
@@ -439,10 +603,13 @@ def rename_dataset(dataset_id: str, name: str = Form(...)):
 
 @app.delete("/api/datasets/{dataset_id}")
 def delete_dataset(dataset_id: str, confirm: bool = False):
+    require_dataset_owner(dataset_id)
     if not confirm:
         raise HTTPException(409, "Confirm dataset deletion first.")
     with db() as conn:
-        row = conn.execute("SELECT * FROM datasets WHERE id=? AND status='ready'", (dataset_id,)).fetchone()
+        row = conn.execute("""SELECT d.* FROM datasets d JOIN projects p ON p.id=d.project_id
+            WHERE d.id=? AND d.status='ready' AND p.owner_id=?""",
+            (dataset_id, current_user_id())).fetchone()
         if row is None:
             raise HTTPException(404, "Dataset not found.")
         parent = conn.execute("SELECT folder_name FROM projects WHERE id=?", (row["project_id"],)).fetchone()
@@ -457,8 +624,11 @@ def delete_dataset(dataset_id: str, confirm: bool = False):
 
 
 def get_dataset(dataset_id: str) -> tuple[sqlite3.Row, Path]:
+    owner_id = current_user_id()
     with db() as conn:
-        dataset = conn.execute("SELECT * FROM datasets WHERE id=? AND status='ready'", (dataset_id,)).fetchone()
+        dataset = conn.execute("""SELECT d.* FROM datasets d JOIN projects p ON p.id=d.project_id
+            WHERE d.id=? AND d.status='ready' AND p.owner_id=?""",
+            (dataset_id, owner_id)).fetchone()
         if dataset is None:
             raise HTTPException(404, "Dataset not found.")
         project = conn.execute("SELECT folder_name FROM projects WHERE id=?", (dataset["project_id"],)).fetchone()
@@ -481,6 +651,7 @@ def read_version(dataset_id: str, version_id: str | None = None) -> tuple[sqlite
         frame, _, _ = parse_upload(artifact.name, artifact.read_bytes(), None)
     except HTTPException as exc:
         raise HTTPException(422, "This dataset version could not be read.") from exc
+    frame = apply_schema_types(frame, json.loads(version["schema_json"]))
     return version, artifact, frame
 
 
@@ -582,6 +753,7 @@ def preview_pipeline(dataset_id: str, payload: PipelineRequest):
         "operations": applied,
         "before": {"quality": quality_report(before_frame), "sample": preview_records(before_frame)},
         "after": {"quality": quality_report(after_frame), "sample": preview_records(after_frame)},
+        "visualizations": visualization_summary(before_frame, after_frame),
         "duplicate_groups": duplicate_details,
         "sample_limit": 50,
     }
@@ -612,16 +784,32 @@ def profile_dataset(dataset_id: str, version_id: str | None = None):
     columns=[]
     for name in frame.columns:
         series=frame[name]
-        item={"name":str(name),"type":str(series.dtype),"missing":int(series.isna().sum()),"unique":int(series.nunique(dropna=True))}
+        item={"name":str(name),"type":str(series.dtype),"semantic_type":infer_semantic_type(series),"missing":int(series.isna().sum()),"unique":int(series.nunique(dropna=True))}
         if pd.api.types.is_numeric_dtype(series):
             values=series.dropna()
             item.update({"mean":round(float(values.mean()),4) if len(values) else None,"median":round(float(values.median()),4) if len(values) else None,
+                         "std":round(float(values.std()),4) if len(values)>1 else None,
                          "min":float(values.min()) if len(values) else None,"max":float(values.max()) if len(values) else None})
+        if infer_semantic_type(series) == "datetime":
+            dates = pd.to_datetime(series, errors="coerce")
+            item.update({
+                "invalid_dates": int((series.notna() & dates.isna()).sum()),
+                "min_date": dates.min().isoformat() if dates.notna().any() else None,
+                "max_date": dates.max().isoformat() if dates.notna().any() else None,
+            })
+        elif infer_semantic_type(series) == "categorical":
+            frequencies = series.dropna().astype(str).value_counts()
+            item.update({
+                "top_value": str(frequencies.index[0]) if not frequencies.empty else None,
+                "top_count": int(frequencies.iloc[0]) if not frequencies.empty else 0,
+            })
         columns.append(item)
     cells=max(int(frame.size),1)
     missing=sum(int(frame[c].isna().sum()) for c in frame.columns)
+    type_counts = {kind: sum(field["semantic_type"] == kind for field in columns)
+                   for kind in ("numerical", "categorical", "datetime")}
     return {"version_id":version["id"],"rows":int(len(frame)),"columns":int(len(frame.columns)),"missing_cells":missing,
-            "missing_percent":round(missing/cells*100,2),"duplicate_rows":int(frame.duplicated().sum()),"fields":columns}
+            "missing_percent":round(missing/cells*100,2),"duplicate_rows":int(frame.duplicated().sum()),"type_counts":type_counts,"fields":columns}
 
 
 @app.get("/api/datasets/{dataset_id}/export")
@@ -638,6 +826,65 @@ def export_dataset(dataset_id: str, version_id: str | None = None):
 
 
 init_db()
+configure_ownership(db)
+
+PUBLIC_API_PATHS = {"/api/auth/config", "/api/health"}
+
+
+@app.middleware("http")
+async def authenticate_workspace_api(request: Request, call_next):
+    if not request.url.path.startswith("/api/") or request.url.path in PUBLIC_API_PATHS:
+        return await call_next(request)
+
+    if not AUTH_REQUIRED:
+        # Keep local data ownership behavior while temporarily skipping sign-in.
+        claim_legacy_projects(LOCAL_TEST_USER_ID)
+        user_token = set_current_user(LOCAL_TEST_USER_ID)
+        try:
+            return await call_next(request)
+        finally:
+            reset_current_user(user_token)
+
+    authorization = request.headers.get("Authorization", "")
+    scheme, separator, access_token = authorization.partition(" ")
+    if not separator or scheme.lower() != "bearer" or not access_token.strip():
+        return JSONResponse(
+            {"detail": "Authentication required."},
+            status_code=401,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    try:
+        user = await run_in_threadpool(
+            get_current_user,
+            HTTPAuthorizationCredentials(scheme=scheme, credentials=access_token.strip())
+        )
+    except HTTPException as error:
+        return JSONResponse(
+            {"detail": error.detail},
+            status_code=error.status_code,
+            headers=error.headers or {},
+        )
+
+    await run_in_threadpool(claim_legacy_projects, user["sub"])
+    user_token = set_current_user(user["sub"])
+    request.state.user = user
+    try:
+        return await call_next(request)
+    finally:
+        reset_current_user(user_token)
+
+
+@app.middleware("http")
+async def protect_auth_callback(request: Request, call_next):
+    if request.url.path == "/auth/callback":
+        # Callback query strings contain one-time codes and must not enter access logs.
+        request.scope["query_string"] = b""
+    response = await call_next(request)
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
 
 from app.api import archive as archive_api
 
@@ -653,3 +900,5 @@ from app.api import ml as ml_api
 
 ml_api.configure(db, get_dataset, read_version, project_path)
 app.include_router(ml_api.router)
+
+app.include_router(copilot_router)

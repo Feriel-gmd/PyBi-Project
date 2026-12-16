@@ -4,11 +4,29 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0F1117"><title>PyBI-Studio</title>
   <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/copilot/copilot.css">
+  <script>window.pybiAuthEnabled = {{ auth_required | tojson }}; window.pybiAuthReady = new Promise(resolve => window.addEventListener("pybi-auth-ready", () => resolve(window.pybiAuth), { once: true }));</script>
+  <script>
+    window.PYBI_COPILOT = {
+      endpoint: "/api/v1/copilot/chat",
+      getAccessToken: async () => {
+        if (!window.pybiAuthEnabled) return "local-demo";
+        const auth = await window.pybiAuthReady;
+        const result = await auth?.getSession?.();
+        return result?.access_token || result?.data?.session?.access_token || null;
+      },
+      getContext: () => ({
+        project_id: localStorage.getItem("pybi.project") || null,
+        dataset_id: localStorage.getItem("pybi.dataset") || null,
+      }),
+    };
+  </script>
+  <script type="module" src="/static/auth/workspace.js"></script>
 </head>
 <body>
 <div class="app-shell">
   <aside class="sidebar">
-    <a class="brand" href="#hub" aria-label="PyBI-Studio home"><span class="brand-mark">◆</span><span>PyBI-Studio</span></a>
+    <a class="brand" id="sample-projects-link" href="#samples" aria-label="Browse sample projects" title="Browse sample projects"><span class="brand-mark">◆</span><span>PyBI-Studio</span></a>
     <div class="side-caption">WORKSPACE</div>
     <nav id="nav">
       <button class="nav-item active" data-page="hub"><span>⌂</span>Project Hub</button>
@@ -27,17 +45,19 @@
     <header class="topbar">
       <button class="mobile-menu icon-button" id="mobile-menu" aria-label="Menu">☰</button>
       <div class="crumb"><span>Workspace</span><b>/</b><strong id="crumb-current">Project Hub</strong></div>
-      <div class="top-actions"><label class="global-search"><span>⌕</span><input id="project-search" placeholder="Search projects…"><kbd>Ctrl K</kbd></label><span class="top-status"><i></i> Local storage</span><div class="avatar">A</div></div>
+      <div class="top-actions"><label class="global-search"><span>⌕</span><input id="project-search" placeholder="Search projects…"><kbd>Ctrl K</kbd></label><span class="top-status"><i></i> Local storage</span><span class="account-link" id="account-email">Checking account…</span><button class="account-link account-sign-out" id="account-sign-out" type="button">Sign out</button><div class="avatar" id="account-avatar">A</div></div>
     </header>
     <section id="page-content" class="page-content"></section>
   </main>
 </div>
 <div id="modal-root"></div>
 <div id="toast-region" class="toast-region" aria-live="polite"></div>
+<script src="/assets/plotly.js" defer></script>
 <script src="/static/js/preparation-ui.js" defer></script>
 <script src="/static/js/analysis-ui.js" defer></script>
 <script src="/static/js/dashboard-ui.js" defer></script>
 <script src="/static/js/ml-ui.js" defer></script>
 <script src="/static/app.js" defer></script>
+<script type="module" src="/static/copilot/copilot.js"></script>
 </body>
 </html>

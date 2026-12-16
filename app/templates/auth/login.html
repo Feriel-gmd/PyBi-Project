@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · PyBI Studio</title>
+  <link rel="stylesheet" href="/static/auth/styles.css">
+</head>
+<body>
+  <main class="auth-card">
+    <header class="auth-brand">
+      <div class="auth-logo" aria-hidden="true">P</div>
+      <h1>Welcome back</h1>
+      <p class="auth-subtitle">Sign in to your PyBI Studio account.</p>
+    </header>
+    <form id="login-form" class="auth-form" method="post" action="javascript:void(0)">
+      <label>Email address<input name="email" type="email" autocomplete="email" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <button id="submit" class="auth-button" type="submit">Sign in</button>
+    </form>
+    <button id="resend-btn" class="auth-secondary-btn" type="button" hidden>Resend verification email</button>
+    <p id="message" class="auth-message" role="status" aria-live="polite"></p>
+    <div class="auth-links"><a href="/forgot-password">Forgot password?</a><a href="/signup">Create account</a></div>
+  </main>
+  <script type="module">
+    import {
+      formatAuthError,
+      getSession,
+      resendSignUpEmail,
+      signIn,
+      signOut,
+      redirectToProjectHub,
+      validateSessionWithServer,
+    } from "/static/auth/auth.js";
+
+    const form = document.querySelector("#login-form");
+    const message = document.querySelector("#message");
+    const button = document.querySelector("#submit");
+    const resendBtn = document.querySelector("#resend-btn");
+
+    (async () => {
+      try {
+        const session = await getSession();
+        if (session) {
+          const valid = await validateSessionWithServer(session);
+          if (valid) {
+            redirectToProjectHub();
+            return;
+          }
+          await signOut().catch(() => {});
+        }
+      } catch (error) {
+        message.className = "auth-message error";
+        message.textContent = formatAuthError(error, "Unable to load authentication.");
+      }
+    })();
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      resendBtn.hidden = true;
+      button.disabled = true;
+      message.className = "auth-message";
+      message.textContent = "Signing in…";
+      const values = Object.fromEntries(new FormData(form));
+      try {
+        const result = await signIn(values);
+        if (!result.session || !(await validateSessionWithServer(result.session))) {
+          throw new Error("Sign-in did not produce a session that the PyBI API accepts. Check the Supabase URL, project keys and JWT issuer settings.");
+        }
+        redirectToProjectHub();
+      } catch (error) {
+        const text = formatAuthError(error, "Unable to sign in.");
+        message.className = "auth-message error";
+        message.textContent = text;
+        if (/email not confirmed|invalid login credentials/i.test(error?.message || "")) {
+          resendBtn.hidden = false;
+        }
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    resendBtn.addEventListener("click", async () => {
+      const email = form.elements.email.value.trim();
+      resendBtn.disabled = true;
+      try {
+        await resendSignUpEmail(email);
+        message.className = "auth-message";
+        message.textContent = "Verification email request accepted. Check your inbox and spam folder. If it does not arrive, check Supabase Auth logs and SMTP settings.";
+      } catch (error) {
+        message.className = "auth-message error";
+        message.textContent = formatAuthError(error, "Unable to resend verification email.");
+      } finally {
+        resendBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

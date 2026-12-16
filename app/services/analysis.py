@@ -7,6 +7,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from app.services.schema_utils import build_schema, infer_semantic_type
+
 
 def version_diff(left: pd.DataFrame, right: pd.DataFrame) -> dict[str, Any]:
     left_columns = set(map(str, left.columns))
@@ -22,16 +24,20 @@ def version_diff(left: pd.DataFrame, right: pd.DataFrame) -> dict[str, Any]:
 
 
 def exploratory_summary(frame: pd.DataFrame) -> dict[str, Any]:
+    fields = build_schema(frame)
     numeric_columns: list[str] = []
     categorical_columns: list[str] = []
+    datetime_columns: list[str] = []
     distributions: dict[str, dict[str, Any]] = {}
+    category_options: dict[str, list[str]] = {}
 
     for column in frame.columns[:40]:
         series = frame[column]
         name = str(column)
+        semantic = infer_semantic_type(series)
 
-        if pd.api.types.is_numeric_dtype(series) and series.nunique(dropna=True) > 1:
-            values = series.dropna()
+        if semantic == "numerical" and series.nunique(dropna=True) > 1:
+            values = pd.to_numeric(series, errors="coerce").dropna()
             bin_count = min(16, max(4, int(values.nunique() ** 0.5)))
             cut_values, edges = pd.cut(
                 values,
@@ -50,13 +56,22 @@ def exploratory_summary(frame: pd.DataFrame) -> dict[str, Any]:
                 "values": [int(value) for value in counts],
             }
         else:
-            categorical_columns.append(name)
+            if semantic == "datetime":
+                datetime_columns.append(name)
+            elif semantic == "numerical":
+                numeric_columns.append(name)
+            else:
+                categorical_columns.append(name)
             top_values = (
                 series.astype("string")
                 .fillna("(missing)")
                 .value_counts()
                 .head(12)
             )
+            if semantic == "categorical":
+                category_options[name] = [
+                    str(value) for value in series.astype("string").fillna("(Missing)").value_counts().head(100).index
+                ]
             distributions[name] = {
                 "kind": "category",
                 "labels": [str(value) for value in top_values.index],
@@ -75,9 +90,12 @@ def exploratory_summary(frame: pd.DataFrame) -> dict[str, Any]:
 
     return {
         "rows": int(len(frame)),
+        "fields": fields,
         "numeric_columns": numeric_columns,
         "categorical_columns": categorical_columns,
+        "datetime_columns": datetime_columns,
         "distributions": distributions,
+        "category_options": category_options,
         "correlations": correlations,
     }
 

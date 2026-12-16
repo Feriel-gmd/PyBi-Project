@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create account · PyBI-Studio</title><link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main class="card">
+    <header class="brand"><div class="logo">P</div><h1>Create your account</h1><p class="subtitle">Set up your PyBI-Studio workspace.</p></header>
+    <form id="signup-form">
+      <label>Full name<input name="name" autocomplete="name" maxlength="100" required></label>
+      <label>Email address<input name="email" type="email" autocomplete="email" required></label>
+      <label>Password<input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
+      <label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="12" required></label>
+      <button id="submit" type="submit">Create account</button>
+    </form>
+    <p id="message" class="message" role="status"></p>
+    <div class="links"><span class="muted">Already registered?</span><a href="./login.html">Sign in</a></div>
+  </main>
+  <script type="module">
+    import { signUp } from "./auth.js";
+    const form = document.querySelector("#signup-form");
+    const message = document.querySelector("#message");
+    const button = document.querySelector("#submit");
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const values = Object.fromEntries(new FormData(form));
+      if (values.password !== values.confirm) { message.className = "message error"; message.textContent = "Passwords do not match."; return; }
+      if (values.password.length < 12) { message.className = "message error"; message.textContent = "Use at least 12 characters."; return; }
+      button.disabled = true; message.className = "message"; message.textContent = "Creating account…";
+      try {
+        await signUp(values);
+        form.reset();
+        message.textContent = "Account request received. Check your email for the verification link before signing in.";
+      } catch (error) {
+        message.className = "message error"; message.textContent = error.message || "Unable to create account.";
+      } finally { button.disabled = false; }
+    });
+  </script>
+</body>
+</html>

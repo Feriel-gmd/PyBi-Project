@@ -18,8 +18,13 @@ const esc = (value) =>
 // App state
 // ---------------------------------------------------------------------------
 
+const initialPage = new URLSearchParams(window.location.search).get("view") === "samples" ||
+  window.location.hash === "#samples"
+  ? "samples"
+  : "hub";
+
 const state = {
-  page: "hub",
+  page: initialPage,
   projects: [],
   projectId: localStorage.getItem("pybi.project") || "",
   datasetId: localStorage.getItem("pybi.dataset") || "",
@@ -33,6 +38,7 @@ const modalRoot = $("#modal-root");
 
 const pageNames = {
   hub: "Project Hub",
+  samples: "Sample Projects",
   data: "Data Hub",
   profile: "Profiler & Quality",
   prep: "Prep & Transform",
@@ -63,6 +69,20 @@ function toast(message, isError = false) {
 }
 
 async function api(url, options = {}) {
+  const isProtectedApi = url.startsWith("/api/") &&
+    url !== "/api/auth/config" && url !== "/api/health";
+  if (window.pybiAuthEnabled && isProtectedApi) {
+    const auth = await window.pybiAuthReady;
+    const session = await auth?.getSession();
+    if (!session?.access_token) {
+      window.location.replace("/login");
+      throw new Error("Please sign in to use the workspace.");
+    }
+    const headers = new Headers(options.headers || {});
+    headers.set("Authorization", `Bearer ${session.access_token}`);
+    options = { ...options, headers };
+  }
+
   const response = await fetch(url, options);
   let data = {};
   try {
@@ -71,9 +91,43 @@ async function api(url, options = {}) {
     // Non-JSON response body is fine for some endpoints.
   }
   if (!response.ok) {
+    if (window.pybiAuthEnabled && response.status === 401 && isProtectedApi) {
+      const auth = await window.pybiAuthReady;
+      try {
+        await auth?.signOut();
+      } catch {
+        // The local Supabase session is cleared before its best-effort revoke call.
+      } finally {
+        window.location.replace("/login");
+      }
+    }
     throw new Error(data.detail || `Request failed (${response.status})`);
   }
   return data;
+}
+
+async function downloadApi(url, options = {}) {
+  const headers = new Headers(options.headers || {});
+  if (window.pybiAuthEnabled && url.startsWith("/api/")) {
+    const auth = await window.pybiAuthReady;
+    const session = await auth?.getSession();
+    if (!session?.access_token) throw new Error("Please sign in to export data.");
+    headers.set("Authorization", `Bearer ${session.access_token}`);
+  }
+  const response = await fetch(url, { ...options, headers });
+  if (!response.ok) {
+    let detail = `Export failed (${response.status})`;
+    try { detail = (await response.json()).detail || detail; } catch { /* Keep fallback. */ }
+    throw new Error(detail);
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1] || "pybi-export.csv";
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(link.href);
 }
 
 // ---------------------------------------------------------------------------
@@ -82,6 +136,10 @@ async function api(url, options = {}) {
 
 function setPage(page) {
   state.page = page;
+  const url = new URL(window.location.href);
+  url.searchParams.delete("view");
+  url.hash = page === "samples" ? "samples" : "";
+  window.history.replaceState(null, "", url);
   $(".nav-item.active")?.classList.remove("active");
   $(`.nav-item[data-page="${page}"]`)?.classList.add("active");
   render();
@@ -120,6 +178,8 @@ function render() {
   updateCrumb();
   if (state.page === "hub") {
     renderHub();
+  } else if (state.page === "samples") {
+    renderDemoProjects();
   } else if (state.page === "data") {
     renderData();
   } else if (state.page === "profile") {
@@ -155,7 +215,7 @@ function renderPrep() {
 }
 
 function pageContext() {
-  return { content, state, api, toast, heading, empty, showModal, closeModal, setPage };
+  return { content, state, api, download: downloadApi, toast, heading, empty, showModal, closeModal, setPage };
 }
 
 // ---------------------------------------------------------------------------
@@ -352,6 +412,79 @@ async function openProject(id) {
   localStorage.removeItem("pybi.dataset");
   await loadDatasets();
   setPage("data");
+}
+
+async function openDemoProject(projectId, datasetId, page) {
+  state.page = "data";
+  await openProject(projectId);
+  if (page === "profile") await showProfile(datasetId);
+}
+
+async function renderDemoProjects() {
+  content.innerHTML = heading(
+    "STARTER PROJECTS",
+    "Sample Projects",
+    "Explore three preconfigured projects. These are editable copies saved only in your account; the packaged example files stay unchanged."
+  ) + '<div class="panel"><p class="muted">Preparing your personal sample projects…</p></div>';
+
+  try {
+    const result = await api("/api/demo-projects/initialize", { method: "POST" });
+    if (state.page !== "samples") return;
+    await loadProjects();
+    const projects = result.projects || [];
+    const cards = projects.map((project) => `
+      <article class="project-card sample-project-card">
+        <div class="project-card-head">
+          <div class="project-title"><span class="folder-icon">${folderIcon}</span><span>${esc(project.project_name)}</span></div>
+          <div class="project-path">${esc(project.dataset_name)} · ${Number(project.row_count).toLocaleString()} rows · ${project.column_count} columns</div>
+          <p class="sample-project-description">${esc(project.description)}</p>
+        </div>
+        <div class="project-metrics">
+          ${metric("▤", "Dataset", 1)}
+          ${metric("♧", "Versions", project.version_count)}
+          ${metric("▦", "Dashboards", project.dashboard_count)}
+          ${metric("⌁", "Analysis runs", project.analysis_count)}
+        </div>
+        <div class="project-card-footer">
+          <span>Personal editable copy</span>
+          <div class="project-card-actions">
+            <button class="btn small" data-demo-workspace="${esc(project.project_id)}" data-demo-dataset="${esc(project.dataset_id)}">Open project</button>
+            <button class="btn primary small" data-demo-profile="${esc(project.project_id)}" data-demo-dataset="${esc(project.dataset_id)}">Open profiler</button>
+          </div>
+        </div>
+      </article>
+    `).join("");
+    content.innerHTML = heading(
+      "STARTER PROJECTS",
+      "Sample Projects",
+      "Try the full workflow with preconfigured datasets, cleaned versions, dashboards, and saved analytics.",
+      '<button class="btn" id="samples-back-hub">← My Project Hub</button>'
+    ) + (cards ? `<div class="project-grid">${cards}</div>` : empty("No sample projects available", "Try again in a moment."));
+
+    $("#samples-back-hub")?.addEventListener("click", () => setPage("hub"));
+    $$("[data-demo-profile]").forEach((button) => {
+      button.addEventListener("click", () => openDemoProject(
+        button.dataset.demoProfile,
+        button.dataset.demoDataset,
+        "profile"
+      ));
+    });
+    $$("[data-demo-workspace]").forEach((button) => {
+      button.addEventListener("click", () => openDemoProject(
+        button.dataset.demoWorkspace,
+        button.dataset.demoDataset,
+        "data"
+      ));
+    });
+  } catch (error) {
+    if (state.page !== "samples") return;
+    content.innerHTML = heading(
+      "STARTER PROJECTS",
+      "Sample Projects",
+      "Your personal demo copies could not be loaded."
+    ) + `<div class="panel"><p class="text-amber">${esc(error.message)}</p><button class="btn primary" id="samples-retry">Try again</button></div>`;
+    $("#samples-retry")?.addEventListener("click", renderDemoProjects);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -588,7 +721,7 @@ function showProjectExplorer() {
 
   showModal(
     "Project Explorer",
-    esc(project.name),
+    project.name,
     `
       <div class="explorer-section">
         <h3 class="section-label">Datasets</h3>
@@ -658,8 +791,8 @@ function showModal(title, subtitle, body, footer = "", narrow = false) {
       <section class="modal ${narrow ? "narrow" : ""}" role="dialog" aria-modal="true">
         <header class="modal-head">
           <div>
-            <h2>${title}</h2>
-            <p>${subtitle}</p>
+            <h2>${esc(title)}</h2>
+            <p>${esc(subtitle)}</p>
           </div>
           <button class="icon-button" data-close aria-label="Close">×</button>
         </header>
@@ -1489,6 +1622,11 @@ $("#nav").addEventListener("click", (e) => {
   }
 });
 
+$("#sample-projects-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  setPage("samples");
+});
+
 $("#project-search").addEventListener("input", (e) => {
   if (state.page === "hub") loadProjects(e.target.value);
 });
@@ -1519,11 +1657,13 @@ window.addEventListener("keydown", (e) => {
   await loadProjects();
 
   if (state.projectId && state.projects.some((p) => p.id === state.projectId)) {
-    await loadDatasets();
+    if (state.page !== "samples") await loadDatasets();
     setPage(state.page === "hub" ? "hub" : state.page);
   } else {
     state.projectId = "";
+    state.datasetId = "";
     localStorage.removeItem("pybi.project");
-    render();
+    localStorage.removeItem("pybi.dataset");
+    setPage(state.page);
   }
 })();

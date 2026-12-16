@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create account · PyBI Studio</title>
+  <link rel="stylesheet" href="/static/auth/styles.css">
+</head>
+<body>
+  <main class="auth-card">
+    <header class="auth-brand">
+      <div class="auth-logo" aria-hidden="true">P</div>
+      <h1>Create your account</h1>
+      <p class="auth-subtitle">Set up your PyBI Studio account.</p>
+    </header>
+    <form id="signup-form" class="auth-form" method="post" action="javascript:void(0)">
+      <label>Full name<input name="name" autocomplete="name" maxlength="100" required></label>
+      <label>Email address<input name="email" type="email" autocomplete="email" required></label>
+      <label>Password<input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
+      <label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="12" required></label>
+      <button id="submit" class="auth-button" type="submit">Create account</button>
+    </form>
+    <button id="resend-btn" class="auth-secondary-btn" type="button" hidden>Resend verification email</button>
+    <p id="message" class="auth-message" role="status" aria-live="polite"></p>
+    <div class="auth-links"><a href="/login">Sign in</a><a href="/forgot-password">Reset password</a></div>
+  </main>
+  <script type="module">
+    import {
+      formatAuthError,
+      getSession,
+      initializeDemoProjects,
+      resendSignUpEmail,
+      redirectToProjectHub,
+      redirectToSampleProjects,
+      signOut,
+      signUp,
+      validateSessionWithServer,
+    } from "/static/auth/auth.js";
+
+    const form = document.querySelector("#signup-form");
+    const message = document.querySelector("#message");
+    const button = document.querySelector("#submit");
+    const resendBtn = document.querySelector("#resend-btn");
+    let pendingEmail = "";
+
+    (async () => {
+      try {
+        const session = await getSession();
+        if (session) {
+          const valid = await validateSessionWithServer(session);
+          if (valid) {
+            redirectToProjectHub();
+            return;
+          }
+          await signOut().catch(() => {});
+        }
+      } catch (error) {
+        message.className = "auth-message error";
+        message.textContent = formatAuthError(error, "Unable to load authentication.");
+      }
+    })();
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      resendBtn.hidden = true;
+      const values = Object.fromEntries(new FormData(form));
+      values.name = values.name.trim();
+      values.email = values.email.trim();
+      if (!values.name) {
+        message.className = "auth-message error";
+        message.textContent = "Enter your full name.";
+        return;
+      }
+      if (values.password !== values.confirm) {
+        message.className = "auth-message error";
+        message.textContent = "Passwords do not match.";
+        return;
+      }
+      if (values.password.length < 12) {
+        message.className = "auth-message error";
+        message.textContent = "Use at least 12 characters.";
+        return;
+      }
+
+      button.disabled = true;
+      message.className = "auth-message";
+      message.textContent = "Creating account…";
+      try {
+        const result = await signUp(values);
+        if (result.user && Array.isArray(result.user.identities) && result.user.identities.length === 0) {
+          pendingEmail = values.email;
+          form.elements.password.value = "";
+          form.elements.confirm.value = "";
+          resendBtn.hidden = false;
+          message.className = "auth-message error";
+          message.textContent = "This email already has an account. Sign in, reset the password, or resend its verification email.";
+          return;
+        }
+        pendingEmail = values.email;
+        form.reset();
+        if (result.session) {
+          if (!(await validateSessionWithServer(result.session))) {
+            message.className = "auth-message error";
+            message.textContent = "Your account was created, but the PyBI API could not validate the new session. Check the Supabase project settings, then sign in.";
+            return;
+          }
+          try {
+            await initializeDemoProjects(result.session);
+          } catch (error) {
+            message.className = "auth-message error";
+            message.textContent = `Your account is ready, but sample projects could not be prepared: ${formatAuthError(error)}`;
+            return;
+          }
+          message.textContent = "Your account is ready. Opening your sample projects…";
+          setTimeout(redirectToSampleProjects, 350);
+        } else {
+          sessionStorage.setItem("pybi.pendingSignup", "true");
+          message.textContent = "Account created. Check your email for the verification link before signing in.";
+          resendBtn.hidden = false;
+        }
+      } catch (error) {
+        message.className = "auth-message error";
+        message.textContent = formatAuthError(error, "Unable to create account.");
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    resendBtn.addEventListener("click", async () => {
+      const email = pendingEmail || form.elements.email.value.trim();
+      resendBtn.disabled = true;
+      try {
+        await resendSignUpEmail(email);
+        message.className = "auth-message";
+        message.textContent = "Verification email request accepted. Check your inbox and spam folder. If it does not arrive, check Supabase Auth logs and SMTP settings.";
+      } catch (error) {
+        message.className = "auth-message error";
+        message.textContent = formatAuthError(error, "Unable to resend verification email.");
+      } finally {
+        resendBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

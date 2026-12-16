@@ -19,7 +19,7 @@ def create_catalog(database_path: Path) -> None:
             """
             CREATE TABLE projects (
                 id TEXT PRIMARY KEY, name TEXT, description TEXT,
-                folder_name TEXT UNIQUE, created_at TEXT, updated_at TEXT
+                folder_name TEXT UNIQUE, created_at TEXT, updated_at TEXT, owner_id TEXT
             );
             CREATE TABLE datasets (
                 id TEXT PRIMARY KEY, project_id TEXT, name TEXT,
@@ -80,8 +80,8 @@ def make_project(tmp_path: Path) -> tuple[Path, Path, str]:
 
     with sqlite3.connect(database_path) as connection:
         connection.execute(
-            "INSERT INTO projects VALUES(?,?,?,?,?,?)",
-            (project_id, "Sample", "Archive test", folder_name, stamp, stamp),
+            "INSERT INTO projects VALUES(?,?,?,?,?,?,?)",
+            (project_id, "Sample", "Archive test", folder_name, stamp, stamp, "owner"),
         )
         connection.execute(
             "INSERT INTO datasets VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -128,9 +128,15 @@ def test_archive_round_trip_preserves_resources_and_quarantines_models(tmp_path:
     imported_database = tmp_path / "imported.sqlite3"
     create_catalog(imported_database)
 
-    result = import_project_archive(archive_path.read_bytes(), imported_database, projects_root)
+    result = import_project_archive(
+        archive_path.read_bytes(),
+        imported_database,
+        projects_root,
+        owner_id="archive-import-user",
+    )
 
     with sqlite3.connect(imported_database) as connection:
+        owner_id = connection.execute("SELECT owner_id FROM projects").fetchone()[0]
         assert connection.execute("SELECT COUNT(*) FROM dashboards").fetchone()[0] == 1
         assert connection.execute("SELECT COUNT(*) FROM analysis_runs").fetchone()[0] == 1
         assert connection.execute("SELECT COUNT(*) FROM ml_predictions").fetchone()[0] == 1
@@ -141,6 +147,7 @@ def test_archive_round_trip_preserves_resources_and_quarantines_models(tmp_path:
     assert artifact_path.endswith(".quarantined")
     assert (projects_root / result["folder_name"] / artifact_path).is_file()
     assert result["quarantined_models"] == 1
+    assert owner_id == "archive-import-user"
 
 
 def test_archive_rejects_zip_path_traversal(tmp_path: Path) -> None:
@@ -149,7 +156,12 @@ def test_archive_rejects_zip_path_traversal(tmp_path: Path) -> None:
         archive.writestr("../outside.txt", "unsafe")
 
     with pytest.raises(ValueError, match="unsafe path"):
-        import_project_archive(archive_path.read_bytes(), tmp_path / "catalog.sqlite3", tmp_path / "projects")
+        import_project_archive(
+            archive_path.read_bytes(),
+            tmp_path / "catalog.sqlite3",
+            tmp_path / "projects",
+            owner_id="archive-import-user",
+        )
 
 
 def test_archive_rejects_dataset_checksum_mismatch(tmp_path: Path) -> None:
@@ -166,6 +178,11 @@ def test_archive_rejects_dataset_checksum_mismatch(tmp_path: Path) -> None:
     imported_database = tmp_path / "tampered.sqlite3"
     create_catalog(imported_database)
     with pytest.raises(ValueError, match="checksum does not match"):
-        import_project_archive(tampered.getvalue(), imported_database, tmp_path / "imported-projects")
+        import_project_archive(
+            tampered.getvalue(),
+            imported_database,
+            tmp_path / "imported-projects",
+            owner_id="archive-import-user",
+        )
     with sqlite3.connect(imported_database) as connection:
         assert connection.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 0

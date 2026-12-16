@@ -749,3 +749,58 @@ def preview_records(frame: pd.DataFrame, limit: int = 50) -> list[dict[str, Any]
         {str(column): _json_value(value) for column, value in record.items()}
         for record in sample.to_dict(orient="records")
     ]
+
+
+def visualization_summary(
+    before: pd.DataFrame,
+    after: pd.DataFrame,
+    numeric_limit: int = 6,
+    categorical_limit: int = 4,
+) -> dict[str, list[dict[str, Any]]]:
+    """Build bounded, comparable chart data from full before/after frames."""
+    shared_columns = [column for column in before.columns if column in after.columns]
+    numeric_columns = [
+        column for column in shared_columns
+        if pd.api.types.is_numeric_dtype(before[column]) or pd.api.types.is_numeric_dtype(after[column])
+    ][:numeric_limit]
+    categorical_columns = [
+        column for column in shared_columns
+        if not (pd.api.types.is_numeric_dtype(before[column]) and pd.api.types.is_numeric_dtype(after[column]))
+    ][:categorical_limit]
+
+    numeric_charts = []
+    for column in numeric_columns:
+        before_values = pd.to_numeric(before[column], errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
+        after_values = pd.to_numeric(after[column], errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
+        combined = pd.concat([before_values, after_values], ignore_index=True)
+        if combined.empty:
+            continue
+        minimum, maximum = float(combined.min()), float(combined.max())
+        if minimum == maximum:
+            padding = abs(minimum) * 0.05 or 0.5
+            edges = np.linspace(minimum - padding, maximum + padding, 11)
+        else:
+            edges = np.linspace(minimum, maximum, 11)
+        before_counts, _ = np.histogram(before_values.to_numpy(), bins=edges)
+        after_counts, _ = np.histogram(after_values.to_numpy(), bins=edges)
+        numeric_charts.append({
+            "column": str(column),
+            "labels": [f"{edges[index]:.4g}–{edges[index + 1]:.4g}" for index in range(len(edges) - 1)],
+            "before": before_counts.astype(int).tolist(),
+            "after": after_counts.astype(int).tolist(),
+        })
+
+    categorical_charts = []
+    for column in categorical_columns:
+        before_values = before[column].astype("string").fillna("(Missing)")
+        after_values = after[column].astype("string").fillna("(Missing)")
+        combined_counts = pd.concat([before_values, after_values], ignore_index=True).value_counts().head(8)
+        labels = [str(value) for value in combined_counts.index]
+        categorical_charts.append({
+            "column": str(column),
+            "labels": labels,
+            "before": [int(before_values.eq(label).sum()) for label in labels],
+            "after": [int(after_values.eq(label).sum()) for label in labels],
+        })
+
+    return {"numeric": numeric_charts, "categorical": categorical_charts}
