@@ -50,6 +50,10 @@
           { key: "trim", label: "Trim edges", type: "checkbox", value: true },
           { key: "collapse_spaces", label: "Collapse extra spaces", type: "checkbox", value: true },
           { key: "remove_punctuation", label: "Remove punctuation and symbols", type: "checkbox" },
+          { key: "unicode_normalization", label: "Unicode normalization", type: "select", value: "NFC", options: [["NFC", "Canonical (NFC)"], ["NFKC", "Compatibility (NFKC)"], ["NFD", "Decomposed (NFD)"], ["NFKD", "Compatibility decomposed (NFKD)"]] },
+          { key: "remove_accents", label: "Remove accents", type: "checkbox" },
+          { key: "remove_pattern", label: "Remove matching text (regex, max 128 characters)", type: "text" },
+          { key: "standardize_categories", label: "Standardize category casing and spacing", type: "checkbox" },
         ] },
         { id: "replace_values", label: "Replace values", fields: [
           { key: "column", label: "Column", type: "column" },
@@ -117,6 +121,14 @@
           { key: "operation", label: "Calculation", type: "select", value: "subtract", options: [["add", "Add"], ["subtract", "Subtract"], ["multiply", "Multiply"], ["divide", "Divide"]] },
           { key: "right", label: "Second column (optional)", type: "column", optional: true },
           { key: "constant", label: "Or use a number", type: "number" },
+        ] },
+        { id: "derive_conditional", label: "Conditional feature", fields: [
+          { key: "output", label: "New feature name", type: "text" },
+          { key: "column", label: "Column to check", type: "column" },
+          { key: "operator", label: "Condition", type: "select", value: "equals", options: [["equals", "Equals"], ["not_equals", "Does not equal"], ["greater", "Greater than"], ["greater_equal", "At least"], ["less", "Less than"], ["less_equal", "At most"], ["contains", "Contains text"], ["is_missing", "Is missing"], ["not_missing", "Is not missing"]] },
+          { key: "condition_value", label: "Compare with", type: "text" },
+          { key: "true_value", label: "Value when true", type: "text", value: "1" },
+          { key: "false_value", label: "Value when false", type: "text", value: "0" },
         ] },
         { id: "text_feature", label: "Text features", fields: [
           { key: "column", label: "Text column", type: "column" },
@@ -241,11 +253,11 @@
       filter_rows: "Keep rows that match conditions", sort_rows: "Sort rows by selected columns",
       select_rows: "Select a row range", scale: "Scale numeric values", bin: "Turn numbers into intervals",
       encode: "Convert categories into numeric features", date_extract: "Extract date and time features",
-      derive: "Create a feature from numeric columns", text_feature: "Create features from text",
+      derive: "Create a feature from numeric columns", derive_conditional: "Create a feature from a condition", text_feature: "Create features from text",
       group_aggregate: "Group rows and calculate summaries", melt: "Reshape wide data into long format",
       pivot: "Reshape long data into wide format", feature_select: "Remove constant, low-variance, or correlated features",
     };
-    const icons = { fill_missing: "◉", drop_duplicates: "▣", handle_outliers: "▥", cast_type: "Aa", clean_text: "Aa", replace_values: "⇄", validate_range: "✓", manage_columns: "▤", filter_rows: "↧", sort_rows: "↕", select_rows: "▤", scale: "↗", bin: "▥", encode: "◈", date_extract: "◷", derive: "ƒx", text_feature: "T", group_aggregate: "Σ", melt: "↘", pivot: "▦", feature_select: "⌁" };
+    const icons = { fill_missing: "◉", drop_duplicates: "▣", handle_outliers: "▥", cast_type: "Aa", clean_text: "Aa", replace_values: "⇄", validate_range: "✓", manage_columns: "▤", filter_rows: "↧", sort_rows: "↕", select_rows: "▤", scale: "↗", bin: "▥", encode: "◈", date_extract: "◷", derive: "ƒx", derive_conditional: "?ƒ", text_feature: "T", group_aggregate: "Σ", melt: "↘", pivot: "▦", feature_select: "⌁" };
     const searchTerm = draft.search.trim().toLowerCase();
     const filteredOperations = category.operations.filter((operation) =>
       `${operation.label} ${descriptions[operation.id]}`.toLowerCase().includes(searchTerm)
@@ -478,6 +490,7 @@
         if (field.key === "columns") return action !== "rename";
       }
       if (operation.id === "filter_rows" && field.key === "value") return !["is_missing", "not_missing"].includes(params.operator);
+      if (operation.id === "derive_conditional" && field.key === "condition_value") return !["is_missing", "not_missing"].includes(params.operator);
       if (operation.id === "scale") return !["range_min", "range_max"].includes(field.key) || method === "minmax";
       if (operation.id === "encode") {
         if (field.key === "order") return method === "ordinal";
@@ -547,6 +560,7 @@
       case "encode": return `${column} · ${params.method || "one_hot"}`;
       case "date_extract": return `${column} · ${params.parts?.join(", ") || "date parts"}`;
       case "derive": return `${params.output || "new feature"} · ${params.left || "column"} ${params.operation || "subtract"} ${params.right || params.constant || "0"}`;
+      case "derive_conditional": return `${params.output || "new feature"} · ${params.column || "column"} ${params.operator || "equals"} ${params.condition_value ?? ""}`;
       case "text_feature": return `${column} · ${params.feature || "length"}`;
       case "filter_rows": return `${column} · ${params.operator || "equals"}`;
       case "sort_rows": return `${params.columns?.join(", ") || "selected columns"} · ${params.direction || "ascending"}`;
@@ -557,7 +571,7 @@
 
   function generatePython(operations) {
     if (!operations.length) return "# Add steps to see the generated pandas code.";
-    const lines = ["import pandas as pd", "import numpy as np", "", "# df is loaded from the selected, immutable source version."];
+    const lines = ["import pandas as pd", "import numpy as np", "import unicodedata", "", "# df is loaded from the selected, immutable source version."];
     operations.forEach(({ operation, params }, index) => {
       const col = pythonLiteral(params.column);
       const cols = pythonLiteral(params.columns || []);
@@ -587,6 +601,16 @@
           if (params.trim !== false) lines.push(`df[${col}] = df[${col}].str.strip()`);
           if (params.collapse_spaces !== false) lines.push(`df[${col}] = df[${col}].str.replace(r"\\s+", " ", regex=True)`);
           if (params.case && params.case !== "preserve") lines.push(`df[${col}] = df[${col}].str.${params.case}()`);
+          lines.push(`df[${col}] = df[${col}].map(lambda value: unicodedata.normalize(${pythonLiteral(params.unicode_normalization || "NFC")}, value) if pd.notna(value) else value)`);
+          if (params.remove_accents) lines.push(`df[${col}] = df[${col}].map(lambda value: "".join(char for char in unicodedata.normalize("NFKD", value) if not unicodedata.combining(char)) if pd.notna(value) else value)`);
+          if (params.remove_pattern) lines.push(`df[${col}] = df[${col}].str.replace(${pythonLiteral(params.remove_pattern)}, "", regex=True)`);
+          if (params.standardize_categories) {
+            const normalized = `__normalized_${String(params.column || "column").replace(/\W/g, "_")}`;
+            const canonical = `__canonical_${String(params.column || "column").replace(/\W/g, "_")}`;
+            lines.push(`${normalized} = df[${col}].astype("string").str.strip().str.replace(r"\\s+", " ", regex=True).str.casefold()`);
+            lines.push(`${canonical} = df[${col}].groupby(${normalized}, dropna=True).agg(lambda values: values.value_counts().index[0])`);
+            lines.push(`df[${col}] = ${normalized}.map(${canonical}).where(${normalized}.notna(), df[${col}])`);
+          }
           break;
         case "replace_values": lines.push(`df[${col}] = df[${col}].replace(${pythonLiteral(params.mapping || {})})`); break;
         case "manage_columns":
@@ -618,6 +642,17 @@
           const operator = { add: "+", subtract: "-", multiply: "*", divide: "/" }[params.operation] || "-";
           const right = params.right ? `df[${pythonLiteral(params.right)}]` : pythonLiteral(params.constant ?? 0);
           lines.push(`df[${pythonLiteral(params.output)}] = df[${pythonLiteral(params.left)}] ${operator} ${right}`);
+          break;
+        }
+        case "derive_conditional": {
+          const operand = `df[${pythonLiteral(params.column)}]`;
+          const operators = { equals: "==", not_equals: "!=", greater: ">", greater_equal: ">=", less: "<", less_equal: "<=" };
+          let condition;
+          if (params.operator === "is_missing") condition = `${operand}.isna()`;
+          else if (params.operator === "not_missing") condition = `${operand}.notna()`;
+          else if (params.operator === "contains") condition = `${operand}.astype("string").str.contains(${pythonLiteral(params.condition_value || "")}, case=False, regex=False, na=False)`;
+          else condition = `${operand} ${operators[params.operator] || "=="} ${pythonLiteral(params.condition_value || "")}`;
+          lines.push(`df[${pythonLiteral(params.output)}] = np.where(${condition}, ${pythonLiteral(params.true_value ?? "1")}, ${pythonLiteral(params.false_value ?? "0")})`);
           break;
         }
         case "text_feature":

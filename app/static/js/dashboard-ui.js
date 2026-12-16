@@ -41,6 +41,9 @@
       document.querySelectorAll("[data-dashboard-open]").forEach((button) => {
         button.addEventListener("click", () => showDashboard(context, button.dataset.dashboardOpen));
       });
+      document.querySelectorAll("[data-dashboard-build]").forEach((button) => {
+        button.addEventListener("click", () => global.PybiReportBuilder.open(context, button.dataset.dashboardBuild));
+      });
       document.querySelectorAll("[data-dashboard-delete]").forEach((button) => {
         button.addEventListener("click", () => confirmDelete(context, button.dataset.dashboardDelete));
       });
@@ -58,6 +61,7 @@
           <span class="tag original">Saved report</span>
         </div>
         <div class="button-row"><button class="btn small primary" data-dashboard-open="${dashboard.id}">Open report</button>
+          <button class="btn small" data-dashboard-build="${dashboard.id}">Build PDF / PowerPoint</button>
           <button class="btn small danger" data-dashboard-delete="${dashboard.id}">Delete report</button></div>
       </article>
     `;
@@ -67,6 +71,13 @@
     try {
       const dashboard = await context.api(`/api/dashboards/${dashboardId}`);
       const panels = dashboardPanels(dashboard.config);
+      const panelEda = await Promise.all(panels.map((panel) => context.api(`/api/datasets/${panel.dataset_id}/eda?version_id=${encodeURIComponent(panel.version_id || "")}`)));
+      const fieldMaps = panelEda.map((item) => new Map((item.fields || []).map((field) => [field.name, field.semantic_type])));
+      const commonNames = fieldMaps.length ? [...fieldMaps[0].keys()].filter((name) => fieldMaps.every((fields) => fields.has(name))) : [];
+      const commonType = (type) => commonNames.filter((name) => fieldMaps[0].get(name) === type && fieldMaps.every((fields) => fields.get(name) === type));
+      const commonCategories = commonType("categorical");
+      const commonNumerics = commonType("numerical");
+      const commonDates = commonType("datetime");
       const panelMarkup = panels.map((panel, index) => {
         const config = panel.chart_config || {};
         return `
@@ -90,16 +101,21 @@
       context.showModal(
         dashboard.name,
         `${panels.length} saved chart panel${panels.length === 1 ? "" : "s"}`,
-        `<div class="report-panel-list">${panelMarkup}</div>`,
-        '<button class="btn" data-report-export>Export report settings</button><button class="btn" data-close>Close</button>',
+        `<section class="panel dashboard-global-filters"><div class="panel-title"><div><h3>Dashboard filters</h3><p>Apply shared category, numeric, and date filters to every compatible chart.</p></div><div class="button-row"><label for="dashboard-layout-columns">Layout</label><select id="dashboard-layout-columns" class="select"><option value="1" ${Number(dashboard.config.layout_columns || 1) === 1 ? "selected" : ""}>1 column</option><option value="2" ${Number(dashboard.config.layout_columns || 1) === 2 ? "selected" : ""}>2 columns</option><option value="3" ${Number(dashboard.config.layout_columns || 1) === 3 ? "selected" : ""}>3 columns</option></select></div></div><div class="viz-filter-grid">
+          <div class="form-field"><label for="dash-filter-category">Category</label><select id="dash-filter-category" class="select"><option value="">No category filter</option>${commonCategories.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}</select><select id="dash-filter-category-values" class="select" multiple size="3" aria-label="Category values"></select></div>
+          <div class="form-field"><label for="dash-filter-number">Numeric range</label><select id="dash-filter-number" class="select"><option value="">No numeric filter</option>${commonNumerics.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}</select><div class="viz-filter-bounds"><input id="dash-filter-min" class="input" type="number" step="any" placeholder="Minimum"><input id="dash-filter-max" class="input" type="number" step="any" placeholder="Maximum"></div></div>
+          <div class="form-field"><label for="dash-filter-date">Date range</label><select id="dash-filter-date" class="select"><option value="">No date filter</option>${commonDates.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}</select><div class="viz-filter-bounds"><input id="dash-filter-start" class="input" type="date"><input id="dash-filter-end" class="input" type="date"></div></div>
+          <div class="button-row"><button class="btn primary" id="dash-filter-apply">Apply dashboard filters</button><button class="btn" id="dash-filter-clear">Clear</button></div></div></section><div class="report-panel-list" style="--dashboard-columns:${Math.max(1, Math.min(3, Number(dashboard.config.layout_columns || 1)))}">${panelMarkup}</div>`,
+        '<button class="btn" data-report-export>Export report settings</button><button class="btn primary" data-report-build>Build PDF / PowerPoint</button><button class="btn" data-close>Close</button>',
         false
       );
 
+      async function renderPanels(globalFilters = []) {
       for (const [index, panel] of panels.entries()) {
         const chartConfig = {
           ...(panel.chart_config || {}),
           version_id: panel.version_id || panel.chart_config?.version_id,
-          filters: panel.filters || [],
+          filters: [...(panel.filters || []), ...globalFilters.filter((filter) => fieldMaps[index]?.has(filter.column))],
           kpis: panel.kpis || [],
         };
         const chartBox = document.querySelector(`#report-plot-${index}`);
@@ -126,6 +142,40 @@
           chartBox.innerHTML = `<p class="preview-warning">${escapeHtml(error.message)}</p>`;
         }
       }
+      }
+      await renderPanels();
+      document.querySelector("#dashboard-layout-columns")?.addEventListener("change", async (event) => {
+        try {
+          await context.api(`/api/dashboards/${dashboardId}/layout`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ columns: Number(event.target.value) }) });
+          document.querySelector(".report-panel-list").style.setProperty("--dashboard-columns", String(Number(event.target.value)));
+        } catch (error) { context.toast(error.message, true); }
+      });
+      const categoryFilter = document.querySelector("#dash-filter-category");
+      const categoryValues = document.querySelector("#dash-filter-category-values");
+      categoryFilter?.addEventListener("change", () => {
+        const values = panelEda[0]?.category_options?.[categoryFilter.value] || [];
+        categoryValues.innerHTML = values.map((value) => `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>`).join("");
+      });
+      document.querySelector("#dash-filter-apply")?.addEventListener("click", () => {
+        const filters = [];
+        const chosen = [...(categoryValues?.selectedOptions || [])].map((option) => option.value);
+        if (categoryFilter?.value && chosen.length) filters.push({ column: categoryFilter.value, kind: "categorical", values: chosen });
+        const number = document.querySelector("#dash-filter-number")?.value;
+        const min = document.querySelector("#dash-filter-min")?.value;
+        const max = document.querySelector("#dash-filter-max")?.value;
+        if (number && (min || max)) filters.push({ column: number, kind: "numerical", min: min || null, max: max || null });
+        const date = document.querySelector("#dash-filter-date")?.value;
+        const start = document.querySelector("#dash-filter-start")?.value;
+        const end = document.querySelector("#dash-filter-end")?.value;
+        if (date && (start || end)) filters.push({ column: date, kind: "datetime", start: start || null, end: end || null });
+        renderPanels(filters);
+      });
+      document.querySelector("#dash-filter-clear")?.addEventListener("click", () => {
+        ["#dash-filter-category", "#dash-filter-number", "#dash-filter-date"].forEach((selector) => { const element = document.querySelector(selector); if (element) element.value = ""; });
+        ["#dash-filter-min", "#dash-filter-max", "#dash-filter-start", "#dash-filter-end"].forEach((selector) => { const element = document.querySelector(selector); if (element) element.value = ""; });
+        if (categoryValues) categoryValues.innerHTML = "";
+        renderPanels();
+      });
 
       document.querySelectorAll("[data-chart-up], [data-chart-down]").forEach((button) => {
         button.addEventListener("click", async () => {
@@ -196,6 +246,10 @@
         link.download = `${dashboard.name.replace(/[^a-z0-9_-]+/gi, "_")}.json`;
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      });
+      document.querySelector("[data-report-build]")?.addEventListener("click", () => {
+        context.closeModal();
+        global.PybiReportBuilder.open(context, dashboardId);
       });
     } catch (error) {
       context.toast(error.message, true);

@@ -1,4 +1,4 @@
-"""Create owner-scoped copies of the packaged demonstration projects."""
+"""Expose read-only packaged demonstrations and create copies on demand."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ DEMO_DEFINITIONS = (
     {
         "key": "retail-sales",
         "project_name": "Demo - Retail Sales",
-        "description": "A personal, editable copy of the retail sales demonstration project.",
+        "description": "Explore the sales patterns, category mix, and data quality in this packaged sample.",
         "dataset_file": "retail_sales.csv",
         "dataset_name": "Retail Sales",
         "chart_title": "Sales by category",
@@ -35,7 +35,7 @@ DEMO_DEFINITIONS = (
     {
         "key": "student-performance",
         "project_name": "Demo - Student Performance",
-        "description": "A personal, editable copy of the student performance demonstration project.",
+        "description": "Explore exam outcomes, attendance, and data quality in this packaged sample.",
         "dataset_file": "student_performance.csv",
         "dataset_name": "Student Performance",
         "chart_title": "Average exam score by program",
@@ -48,7 +48,7 @@ DEMO_DEFINITIONS = (
     {
         "key": "industrial-sensors",
         "project_name": "Demo - Industrial Sensors",
-        "description": "A personal, editable copy of the industrial sensors demonstration project.",
+        "description": "Explore sensor readings, site differences, and outliers in this packaged sample.",
         "dataset_file": "industrial_sensors.csv",
         "dataset_name": "Industrial Sensors",
         "chart_title": "Average temperature by site",
@@ -439,3 +439,132 @@ def initialize_demo_projects(
             (owner_id,),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def _definition_for_key(demo_key: str) -> dict[str, str]:
+    definition = next((item for item in DEMO_DEFINITIONS if item["key"] == demo_key), None)
+    if definition is None:
+        raise KeyError("Sample project not found.")
+    return definition
+
+
+def _demo_frames(definition: dict[str, str], parse_upload: Callable):
+    source_path = PROJECT_ROOT / "examples" / "datasets" / definition["dataset_file"]
+    frame, _, _ = parse_upload(source_path.name, source_path.read_bytes())
+    if frame.empty or not len(frame.columns):
+        raise ValueError(f"Demo dataset '{source_path.name}' has no usable data.")
+
+    missing_columns = [column for column in frame.columns if frame[column].isna().any()]
+    numeric_missing = next(
+        (str(column) for column in missing_columns if pd.api.types.is_numeric_dtype(frame[column])),
+        None,
+    )
+    categorical_missing = next(
+        (str(column) for column in missing_columns if not pd.api.types.is_numeric_dtype(frame[column])),
+        None,
+    )
+    operations: list[dict[str, Any]] = []
+    if numeric_missing:
+        operations.append({"operation": "fill_missing", "params": {"column": numeric_missing, "strategy": "median"}})
+    elif categorical_missing:
+        operations.append({"operation": "fill_missing", "params": {"column": categorical_missing, "strategy": "mode"}})
+    operations.append({"operation": "drop_duplicates", "params": {"keep": "first"}})
+    prepared, _ = apply_pipeline(frame, operations)
+    return frame, prepared
+
+
+def list_demo_catalog(parse_upload: Callable) -> list[dict[str, Any]]:
+    """Return packaged sample metadata without creating user-owned project files."""
+    catalog = []
+    for definition in DEMO_DEFINITIONS:
+        original, _ = _demo_frames(definition, parse_upload)
+        catalog.append({
+            "key": definition["key"],
+            "project_name": definition["project_name"].removeprefix("Demo - "),
+            "description": definition["description"],
+            "dataset_name": definition["dataset_name"],
+            "row_count": int(len(original)),
+            "column_count": int(len(original.columns)),
+            "version_count": 2,
+            "dashboard_count": 1,
+            "analysis_count": 4,
+        })
+    return catalog
+
+
+def read_demo_preview(demo_key: str, parse_upload: Callable) -> dict[str, Any]:
+    """Read original and preconfigured prepared sample summaries, without persisting them."""
+    from app.services.preparation import quality_report
+    from app.services.schema_utils import build_schema
+
+    definition = _definition_for_key(demo_key)
+    original, prepared = _demo_frames(definition, parse_upload)
+
+    def serialize_frame(frame: pd.DataFrame) -> dict[str, Any]:
+        sample_frame = frame.head(10).astype(object).where(pd.notna(frame.head(10)), None)
+        sample = json.loads(json.dumps(sample_frame.to_dict(orient="records"), default=str))
+        quality = quality_report(frame)
+        return {
+            "rows": int(len(frame)),
+            "columns": int(len(frame.columns)),
+            "schema": build_schema(frame),
+            "quality": quality,
+            "sample": sample,
+        }
+
+    return {
+        "key": definition["key"],
+        "project_name": definition["project_name"].removeprefix("Demo - "),
+        "description": definition["description"],
+        "dataset_name": definition["dataset_name"],
+        "original": serialize_frame(original),
+        "prepared": serialize_frame(prepared),
+    }
+
+
+def _owned_demo_summary(database: Callable, owner_id: str, demo_key: str) -> dict[str, Any] | None:
+    with database() as connection:
+        row = connection.execute(
+            """SELECT p.id AS project_id,p.name AS project_name,p.description,
+                d.id AS dataset_id,d.name AS dataset_name,d.row_count,d.column_count,
+                (SELECT COUNT(*) FROM versions v WHERE v.dataset_id=d.id) AS version_count,
+                (SELECT COUNT(*) FROM dashboards b WHERE b.project_id=p.id) AS dashboard_count,
+                (SELECT COUNT(*) FROM analysis_runs a WHERE a.project_id=p.id) AS analysis_count
+            FROM demo_project_instances i
+            JOIN projects p ON p.id=i.project_id
+            JOIN datasets d ON d.project_id=p.id AND d.status='ready'
+            WHERE i.owner_id=? AND i.demo_key=?
+            ORDER BY d.imported_at LIMIT 1""",
+            (owner_id, demo_key),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def copy_demo_project(
+    demo_key: str,
+    owner_id: str,
+    *,
+    database: Callable,
+    projects_root: Path,
+    make_project: Callable[[str, str], dict[str, Any]],
+    parse_upload: Callable,
+) -> dict[str, Any]:
+    """Add one editable copy to an account's Project Hub, idempotently."""
+    if not owner_id.strip():
+        raise ValueError("An account owner is required to copy a sample project.")
+    definition = _definition_for_key(demo_key)
+    existing = _owned_demo_summary(database, owner_id, demo_key)
+    if existing:
+        return existing
+    _create_demo(
+        definition,
+        owner_id=owner_id,
+        database=database,
+        projects_root=projects_root,
+        make_project=make_project,
+        parse_upload=parse_upload,
+    )
+    copied = _owned_demo_summary(database, owner_id, demo_key)
+    if copied is None:
+        raise RuntimeError("The editable sample copy was not created.")
+    return copied

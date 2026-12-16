@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from functools import lru_cache
-from typing import Any, Callable
+from io import BytesIO
+from typing import Any, Callable, Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
@@ -97,6 +101,29 @@ class DashboardChartOrder(BaseModel):
     order: list[int] = Field(max_length=100)
 
 
+class DashboardLayoutUpdate(BaseModel):
+    columns: Literal[1, 2, 3]
+
+
+class ReportPanelSelection(BaseModel):
+    index: int = Field(ge=0)
+    include_chart: bool = True
+    include_kpis: bool = True
+    include_details: bool = True
+    chart_png: str | None = Field(default=None, max_length=4_000_000)
+
+
+class ReportSlideSelection(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    notes: str = Field(default="", max_length=2000)
+    panels: list[ReportPanelSelection] = Field(default_factory=list, max_length=4)
+
+
+class ReportExportRequest(BaseModel):
+    format: Literal["pdf", "pptx"]
+    slides: list[ReportSlideSelection] = Field(min_length=1, max_length=20)
+
+
 def _dashboard_config(row: Any) -> dict[str, Any]:
     config = json.loads(row["config_json"])
     if "charts" not in config:
@@ -145,6 +172,7 @@ class ChartRequest(BaseModel):
     y_label: str = Field(default="", max_length=80)
     show_legend: bool = True
     theme: str = "dark"
+    palette: Literal["precision_blue", "emerald", "warm", "colorful"] = "precision_blue"
     filters: list[dict[str, Any]] = Field(default_factory=list, max_length=12)
     kpis: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
 
@@ -425,6 +453,141 @@ def reorder_dashboard_charts(dashboard_id: str, payload: DashboardChartOrder):
     return {"reordered": True}
 
 
+@router.put("/api/dashboards/{dashboard_id}/layout")
+def update_dashboard_layout(dashboard_id: str, payload: DashboardLayoutUpdate):
+    database, _, _ = _services()
+    row = _owned_dashboard(database, dashboard_id)
+    config = _dashboard_config(row)
+    config["layout_columns"] = payload.columns
+    with database() as connection:
+        connection.execute("UPDATE dashboards SET config_json=?,updated_at=? WHERE id=?",
+                           (json.dumps(config, ensure_ascii=False), _timestamp(), dashboard_id))
+    return {"layout_columns": payload.columns}
+
+
+@router.post("/api/dashboards/{dashboard_id}/export")
+def export_dashboard_report(dashboard_id: str, payload: ReportExportRequest):
+    """Export selected dashboard panels into a slide-based PDF or PowerPoint."""
+    database, get_dataset, read_version = _services()
+    dashboard = _owned_dashboard(database, dashboard_id)
+    panels = _dashboard_config(dashboard).get("charts", [])
+    frame_cache: dict[tuple[str, str | None], tuple[Any, Any]] = {}
+    total_image_bytes = 0
+    export_slides = []
+
+    for slide in payload.slides:
+        if not slide.title.strip():
+            raise HTTPException(422, "Every slide needs a title.")
+        seen: set[int] = set()
+        export_panels = []
+        for selection in slide.panels:
+            if selection.index in seen:
+                raise HTTPException(422, "A dashboard panel can only appear once per slide.")
+            seen.add(selection.index)
+            if selection.index >= len(panels):
+                raise HTTPException(422, "One or more selected report panels no longer exist.")
+            if not (selection.include_chart or selection.include_kpis or selection.include_details):
+                raise HTTPException(422, "Choose at least one content type for every selected panel.")
+
+            saved_panel = panels[selection.index]
+            dataset_id = str(saved_panel.get("dataset_id") or "")
+            if not dataset_id:
+                raise HTTPException(422, "A selected report panel has no dataset.")
+            dataset = _check_dataset_project(dashboard["project_id"], dataset_id, get_dataset)
+            version_id = saved_panel.get("version_id") or (saved_panel.get("chart_config") or {}).get("version_id")
+            cache_key = (dataset_id, version_id)
+            if cache_key not in frame_cache:
+                version, _, frame = read_version(dataset_id, version_id)
+                frame_cache[cache_key] = (version, frame)
+            version, frame = frame_cache[cache_key]
+
+            chart_png = None
+            if selection.include_chart:
+                if not selection.chart_png:
+                    raise HTTPException(422, "Prepare the selected chart image before exporting the report.")
+                encoded_image = selection.chart_png or ""
+                if "," in encoded_image and encoded_image.startswith("data:image/png;base64,"):
+                    encoded_image = encoded_image.split(",", 1)[1]
+                try:
+                    chart_png = base64.b64decode(encoded_image, validate=True)
+                except (binascii.Error, ValueError) as error:
+                    raise HTTPException(422, "A chart image could not be prepared for export.") from error
+                if not chart_png.startswith(b"\x89PNG\r\n\x1a\n") or len(chart_png) > 3_000_000:
+                    raise HTTPException(422, "Chart images must be valid PNG files under 3 MB each.")
+                try:
+                    from PIL import Image
+
+                    with Image.open(BytesIO(chart_png)) as image:
+                        if image.format != "PNG" or image.width * image.height > 12_000_000:
+                            raise HTTPException(422, "Chart image dimensions exceed the export limit.")
+                        image.verify()
+                except ModuleNotFoundError as error:
+                    raise HTTPException(503, "Install report export dependencies from requirements.txt and restart PyBI.") from error
+                except HTTPException:
+                    raise
+                except Exception as error:
+                    raise HTTPException(422, "A chart image is not a valid PNG.") from error
+                total_image_bytes += len(chart_png)
+                if total_image_bytes > 15_000_000:
+                    raise HTTPException(413, "The selected slide images exceed the 15 MB export limit.")
+
+            try:
+                filtered, _ = apply_filters(frame, saved_panel.get("filters", []))
+                kpis = (
+                    calculate_kpis(filtered, saved_panel.get("kpis", []))
+                    if selection.include_kpis else []
+                )
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+
+            chart_config = saved_panel.get("chart_config") or {}
+            export_panels.append({
+                "title": str(chart_config.get("title") or chart_config.get("chart_type") or f"Chart {selection.index + 1}"),
+                "dataset": str(dataset["name"]),
+                "version": str(version["label"]),
+                "rows": int(len(filtered)),
+                "total_rows": int(len(frame)),
+                "columns": int(len(frame.columns)),
+                "include_chart": selection.include_chart,
+                "include_kpis": selection.include_kpis,
+                "include_details": selection.include_details,
+                "chart_png": chart_png,
+                "kpis": kpis if selection.include_kpis else [],
+            })
+
+        if not export_panels and not slide.notes.strip():
+            raise HTTPException(422, "Each slide needs a note or at least one selected report panel.")
+        export_slides.append({
+            "title": slide.title.strip(),
+            "notes": slide.notes.strip(),
+            "panels": export_panels,
+        })
+
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", dashboard["name"]).strip("_") or "PyBI_Report"
+    try:
+        from app.services.report_export import build_pdf_report, build_pptx_report
+
+        if payload.format == "pdf":
+            content = build_pdf_report(dashboard["name"], export_slides)
+            media_type = "application/pdf"
+            filename = f"{safe_name}.pdf"
+        else:
+            content = build_pptx_report(dashboard["name"], export_slides)
+            media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            filename = f"{safe_name}.pptx"
+    except ModuleNotFoundError as error:
+        raise HTTPException(
+            503,
+            "Report export packages are not installed. Install requirements.txt and restart PyBI.",
+        ) from error
+
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.post("/api/analytics/runs", status_code=201)
 def create_analysis_run(payload: AnalysisRun):
     database, get_dataset, read_version = _services()
@@ -448,6 +611,7 @@ def create_analysis_run(payload: AnalysisRun):
             "dataset_id": payload.dataset_id,
             "version_id": version["id"],
             "checksum": version["sha256"],
+            "parameters": payload.parameters,
             "created_at": stamp,
         }
     )

@@ -19,9 +19,7 @@
     import {
       completeAuthCallback,
       formatAuthError,
-      initializeDemoProjects,
       redirectToProjectHub,
-      redirectToSampleProjects,
       validateSessionWithServer,
     } from "/static/auth/auth.js";
 
@@ -38,15 +36,9 @@
         if (!(await validateSessionWithServer(session))) {
           throw new Error("Email verified, but the PyBI API could not validate your session. Check the Supabase project settings, then sign in.");
         }
-        if (type === "signup" || sessionStorage.getItem("pybi.pendingSignup") === "true") {
-          await initializeDemoProjects(session);
-          sessionStorage.removeItem("pybi.pendingSignup");
-          message.textContent = "Email verified. Opening your sample projects…";
-          setTimeout(redirectToSampleProjects, 350);
-        } else {
-          message.textContent = "Email verified. Opening PyBI Studio…";
-          setTimeout(redirectToProjectHub, 350);
-        }
+        sessionStorage.removeItem("pybi.pendingSignup");
+        message.textContent = "Email verified. Opening your Project Hub…";
+        setTimeout(redirectToProjectHub, 350);
       }
     } catch (error) {
       message.className = "auth-message error";

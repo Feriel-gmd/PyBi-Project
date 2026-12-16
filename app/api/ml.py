@@ -93,6 +93,10 @@ class ModelRunRequest(BaseModel):
     features: list[str] = Field(min_length=1, max_length=40)
     algorithm: str = "random_forest"
     test_size: float = Field(default=0.2, ge=0.1, le=0.4)
+    cross_validation_folds: int = Field(default=0, ge=0, le=10)
+    numeric_imputation: str = "median"
+    categorical_imputation: str = "most_frequent"
+    scaling: str = "standard"
 
 
 class PredictionRequest(BaseModel):
@@ -119,6 +123,10 @@ def create_model_run(payload: ModelRunRequest):
             features=payload.features,
             algorithm=payload.algorithm,
             test_size=payload.test_size,
+            cross_validation_folds=payload.cross_validation_folds,
+            numeric_imputation=payload.numeric_imputation,
+            categorical_imputation=payload.categorical_imputation,
+            scaling=payload.scaling,
         )
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
@@ -152,6 +160,9 @@ def create_model_run(payload: ModelRunRequest):
         "version_label": version["label"],
         "dataset_checksum": version["sha256"],
         "task": payload.task,
+        "test_size": payload.test_size,
+        "cross_validation_folds": payload.cross_validation_folds,
+        "preprocessing_config": {"numeric_imputation": payload.numeric_imputation, "categorical_imputation": payload.categorical_imputation, "scaling": payload.scaling, "categorical_encoding": "one_hot"},
         "algorithm": payload.algorithm,
         "target": payload.target,
         "features": payload.features,

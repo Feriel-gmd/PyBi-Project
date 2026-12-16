@@ -1144,6 +1144,303 @@ tbody tr:last-child td {
   gap: 12px;
 }
 
+.profile-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 11px;
+  margin-bottom: 16px;
+}
+
+.profile-summary-grid .stat-card {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.profile-summary-grid .stat-card strong {
+  overflow-wrap: anywhere;
+}
+
+.profile-summary-grid .stat-card span {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.profile-quality-panel {
+  margin: 14px 0;
+}
+
+.profile-quality-panel ul {
+  display: grid;
+  gap: 7px;
+  margin: 8px 0 0;
+  padding-left: 20px;
+  font-size: 12px;
+}
+
+.profile-quality-score {
+  font: 700 24px var(--mono);
+  white-space: nowrap;
+}
+
+.profile-quality-score small {
+  color: var(--muted);
+  font: 11px var(--mono);
+}
+
+.profile-flag {
+  display: inline-flex;
+  margin: 2px 4px 4px 0;
+  padding: 3px 7px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 9px;
+}
+
+.profile-flag.constant {
+  color: var(--red, #ef4444);
+}
+
+.profile-flag.near-constant {
+  color: var(--amber, #f59e0b);
+}
+
+.profile-visualizations {
+  margin: 16px 0;
+}
+
+.profile-visualization-heading {
+  margin: 0 0 10px;
+}
+
+.profile-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 12px;
+}
+
+.profile-chart-card {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+}
+
+.profile-chart-card h3 {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.profile-chart-card .panel-title {
+  padding-bottom: 4px;
+}
+
+.profile-chart {
+  display: block;
+  width: 100%;
+  min-height: 150px;
+  margin-top: 8px;
+  overflow: visible;
+}
+
+.profile-chart rect {
+  fill: var(--blue);
+  opacity: .88;
+}
+
+.profile-chart rect:hover {
+  opacity: 1;
+}
+
+.profile-chart text {
+  fill: var(--muted);
+  font: 9px var(--mono);
+}
+
+.profile-chart-axis {
+  stroke: var(--line);
+}
+
+.profile-correlation-wrap {
+  overflow: auto;
+  max-width: 100%;
+}
+
+.profile-correlation {
+  border-collapse: separate;
+  border-spacing: 2px;
+  font: 9px var(--mono);
+  text-align: center;
+}
+
+.profile-correlation th,
+.profile-correlation td {
+  min-width: 42px;
+  max-width: 80px;
+  padding: 6px 4px;
+}
+
+.profile-correlation th {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.profile-frequency-list {
+  display: grid;
+  gap: 4px;
+  margin: 9px 0;
+}
+
+.profile-frequency-list > strong {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.profile-frequency-list > span {
+  display: flex;
+  justify-content: space-between;
+  gap: 7px;
+  color: var(--text);
+  font-size: 10px;
+}
+
+.profile-frequency-list > span:first-of-type {
+  overflow: hidden;
+}
+
+.profile-frequency-list b {
+  color: var(--blue);
+  font-family: var(--mono);
+}
+
+/* Merge and combine workflow */
+.merge-builder {
+  margin-bottom: 14px;
+}
+
+.merge-operation {
+  max-width: 360px;
+}
+
+.merge-source-grid,
+.merge-key-grid,
+.merge-options-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.merge-source-card {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2, rgba(255, 255, 255, .02));
+}
+
+.merge-source-card h3,
+.merge-join-options h3 {
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+
+.merge-schema-summary {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.merge-join-options {
+  margin-top: 18px;
+}
+
+.merge-key-grid,
+.merge-options-grid {
+  margin-top: 12px;
+}
+
+.merge-key-grid select[multiple] {
+  min-height: 124px;
+}
+
+.merge-options-grid {
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+}
+
+.merge-suffix-grid {
+  max-width: 520px;
+}
+
+.merge-actions {
+  align-items: center;
+  margin-top: 14px;
+}
+
+#merge-preview-status {
+  min-width: 0;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.merge-preview-panel {
+  margin-bottom: 14px;
+}
+
+.merge-preview-panel .table-wrap {
+  max-height: 420px;
+}
+
+.merge-validation-grid ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.merge-validation {
+  display: grid;
+  gap: 4px;
+  padding: 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 10px;
+}
+
+.merge-validation.passed b {
+  color: var(--green, #10b981);
+}
+
+.merge-validation.warning b,
+.merge-validation.failed b {
+  color: var(--amber, #f59e0b);
+}
+
+.merge-validation span {
+  color: var(--muted);
+}
+
+.merge-warning {
+  border-color: var(--amber, #f59e0b);
+}
+
+.merge-warning p {
+  color: var(--amber, #f59e0b);
+}
+
+#merge-save-panel[hidden] {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .merge-source-grid,
+  .merge-key-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .profile-columns {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1180,6 +1477,109 @@ tbody tr:last-child td {
   display: block;
   height: 100%;
   background: var(--blue);
+}
+
+/* Model comparison */
+.ml-comparison-panel[hidden] {
+  display: none;
+}
+
+.ml-run-select {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.ml-comparison-charts,
+.ml-matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.ml-metric-chart,
+.ml-matrix-card {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2, rgba(255, 255, 255, .02));
+}
+
+.ml-metric-chart h3,
+.ml-matrix-card h4 {
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+
+.ml-metric-chart h3 small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.ml-metric-row {
+  display: grid;
+  grid-template-columns: minmax(72px, 1fr) minmax(80px, 1.5fr) auto auto;
+  align-items: center;
+  gap: 9px;
+  margin: 10px 0;
+}
+
+.ml-model-label {
+  overflow: hidden;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ml-metric-track {
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--line);
+}
+
+.ml-metric-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--blue);
+}
+
+.ml-metric-track i.is-best {
+  background: var(--green, #10b981);
+}
+
+.ml-best-tag {
+  color: var(--green, #10b981);
+  font-size: 10px;
+}
+
+.ml-confusion-wrap {
+  margin: 8px 0;
+}
+
+.ml-confusion {
+  min-width: 240px;
+  text-align: center;
+}
+
+.ml-confusion th,
+.ml-confusion td {
+  padding: 8px;
+}
+
+.ml-confusion-cell {
+  background: rgba(59, 130, 246, var(--cell-alpha));
+  color: var(--text);
+}
+
+.ml-comparison-note {
+  margin: 14px 0 0;
 }
 
 /* ===========================================================================
@@ -2286,10 +2686,15 @@ tbody tr:last-child td {
 
 .report-panel-list {
   display: grid;
+  grid-template-columns: repeat(var(--dashboard-columns, 1), minmax(0, 1fr));
   gap: 16px;
   max-height: min(70vh, 920px);
   overflow-y: auto;
   padding-right: 4px;
+}
+
+@media (max-width: 850px) {
+  .report-panel-list { grid-template-columns: 1fr; }
 }
 
 .report-chart-panel {
@@ -2318,4 +2723,298 @@ tbody tr:last-child td {
   .report-chart-panel .button-row {
     justify-content: flex-start;
   }
+}
+
+.report-builder {
+  display: grid;
+  gap: 14px;
+}
+
+.report-builder-top {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface2);
+}
+
+.report-builder-top p {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.report-builder-top .form-field {
+  width: min(290px, 48%);
+  margin: 0;
+}
+
+.report-builder-slides {
+  display: grid;
+  max-height: 62vh;
+  gap: 12px;
+  overflow-y: auto;
+  padding: 1px 5px 2px 1px;
+}
+
+.report-builder-slide {
+  display: grid;
+  gap: 11px;
+  padding: 14px;
+}
+
+.report-builder-slide-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.report-builder-slide-heading h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.report-builder-slide .form-field {
+  margin: 0;
+}
+
+.report-slide-notes {
+  min-height: 62px;
+  resize: vertical;
+}
+
+.report-builder-content-heading {
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.report-builder-panel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 8px;
+}
+
+.report-builder-panel {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(11, 15, 23, .34);
+}
+
+.report-builder-panel strong,
+.report-builder-panel small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.report-builder-panel strong { font-size: 11px; }
+.report-builder-panel small { color: var(--muted); font-size: 9px; }
+
+.report-builder-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 5px;
+}
+
+.report-builder-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.report-builder-options input { accent-color: var(--blue); }
+
+@media (max-width: 600px) {
+  .report-builder-top { align-items: stretch; flex-direction: column; }
+  .report-builder-top .form-field { width: 100%; }
+  .report-builder-panel-grid { grid-template-columns: 1fr; }
+}
+/* ===========================================================================
+   LIGHT MODE FIXES  —  paste at the very END of app.css
+   Fixes hard-coded dark colours that ignored the .light theme.
+   =========================================================================== */
+
+/* Several rules use var(--border, #2d3545) but --border was never defined,
+   so they always fell back to the dark colour. Alias it to --line.
+   (Declared on body so it resolves against body.light's own --line.) */
+body {
+  --border: var(--line);
+}
+
+/* --- Filters and KPIs panel (EDA / Viz Studio) ----------------------------- */
+.light .viz-filter-section {
+  background: linear-gradient(145deg, #fff, #f8fafd);
+  border-color: var(--line);
+}
+
+.light .viz-kpi-options {
+  border-color: var(--line);
+}
+
+.light .viz-kpi-options legend {
+  color: var(--muted);
+}
+
+/* --- Toasts (were always dark) ---------------------------------------------- */
+.light .toast {
+  background: #fff;
+  border-color: var(--line);
+  border-left-color: var(--green);
+  color: var(--text);
+}
+
+.light .toast.error {
+  border-left-color: var(--red);
+}
+
+/* --- Report builder ---------------------------------------------------------- */
+.light .report-builder-panel {
+  background: var(--surface2);
+}
+
+/* --- Buttons, tags, pills ---------------------------------------------------- */
+.light .btn.danger {
+  background: #fdecee;
+  border-color: #efb3b9;
+  color: #a02a33;
+}
+
+.light .tag.original {
+  background: #e2eeff;
+  color: #194d96;
+}
+
+.light .tag.processed,
+.light .version-pill {
+  background: #efe6ff;
+  color: #5b2ba3;
+}
+
+.light .preview-meta .tag {
+  background: #eef2f7;
+  color: #4b5a70;
+}
+
+.light .version-row.active {
+  background: #f3edff;
+  border-color: #b9a5e6;
+}
+
+/* --- Cards, tiles, icons ----------------------------------------------------- */
+.light .project-card:hover {
+  border-color: #9db4d6;
+  box-shadow: 0 12px 32px #15243b1a;
+}
+
+.light .metric-tile {
+  border-color: var(--line);
+}
+
+.light .folder-icon {
+  background: #e2eeff;
+  color: #2b62c0;
+}
+
+.light .profile-bar {
+  background: var(--surface3);
+}
+
+.light .prep-step-number {
+  color: #1d4ed8;
+}
+
+/* --- Dropzones, file cards, empty states ------------------------------------ */
+.light .dropzone {
+  border-color: #9aa8bf;
+}
+
+.light .dropzone strong {
+  color: var(--text);
+}
+
+.light .dropzone.drag-over,
+.light .empty-state.drag-over {
+  background: var(--blue-soft);
+  color: var(--text);
+}
+
+.light .empty-state {
+  border-color: #b9c4d4;
+}
+
+.light .file-card {
+  border-color: var(--line);
+}
+
+.light .file-card.ready {
+  border-color: #8fd3bb;
+}
+
+.light .file-card.error {
+  border-color: #e59aa1;
+}
+
+.light .file-card.selected {
+  border-color: var(--blue);
+}
+
+/* --- Tables ------------------------------------------------------------------ */
+.light th {
+  color: #5b687d;
+}
+
+.light td {
+  border-bottom-color: #e6ebf2;
+}
+
+/* --- Modals / forms ---------------------------------------------------------- */
+.light .modal {
+  border-color: var(--line);
+}
+
+.light .form-field label {
+  color: #3f4d63;
+}
+
+.light .preview-warning {
+  border-color: #e6c07b;
+}
+
+.light .project-delete-box {
+  border-color: #e9a9ae;
+}
+
+.light .project-delete-box h3 {
+  color: #b4232f;
+}
+
+/* --- Text accents (too pale on white) ---------------------------------------- */
+.light .text-blue { color: #1d5fd1; }
+.light .text-green { color: #0a7d58; }
+.light .text-amber { color: #946000; }
+
+.light .account-link {
+  color: #2457b5;
+}
+
+.light .nav-item.active span,
+.light .explorer-check {
+  color: #2f6fd6;
+}
+
+.light .avatar {
+  color: #fff;
 }

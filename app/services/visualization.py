@@ -19,6 +19,13 @@ CHART_TYPES = {
     "histogram",
     "box",
     "heatmap",
+    "donut",
+    "area",
+    "violin",
+    "count",
+    "pair",
+    "table",
+    "summary_table",
 }
 
 AGGREGATIONS = {"count", "sum", "mean", "median", "min", "max", "none"}
@@ -33,6 +40,12 @@ _PALETTE = [
     "#F97316",
     "#84CC16",
 ]
+_PALETTES = {
+    "precision_blue": ["#3B82F6", "#60A5FA", "#1D4ED8", "#93C5FD", "#2563EB"],
+    "emerald": ["#10B981", "#34D399", "#059669", "#6EE7B7", "#047857"],
+    "warm": ["#F59E0B", "#F97316", "#EF4444", "#EC4899", "#A855F7"],
+    "colorful": _PALETTE,
+}
 
 
 def _field_types(frame: pd.DataFrame) -> dict[str, str]:
@@ -105,6 +118,7 @@ def _apply_layout(
     show_legend: bool,
     theme: str,
     is_pie: bool = False,
+    is_table: bool = False,
 ) -> None:
     is_light = theme == "light"
     font_color = "#182232" if is_light else "#E2E8F0"
@@ -122,7 +136,7 @@ def _apply_layout(
         "margin": {"l": 58, "r": 24, "t": 58, "b": 56},
         "hovermode": "closest",
     }
-    if not is_pie:
+    if not is_pie and not is_table:
         layout_kwargs["xaxis"] = {
             "title": {"text": x_label, "font": {"color": muted_color}},
             "gridcolor": grid_color,
@@ -165,13 +179,16 @@ def build_chart(frame: pd.DataFrame, config: dict[str, Any]) -> dict[str, Any]:
     y_label = str(config.get("y_label") or "").strip()
     show_legend = bool(config.get("show_legend", True))
     theme = str(config.get("theme", "dark")).lower()
+    palette = str(config.get("palette", "precision_blue"))
+    if palette not in _PALETTES:
+        raise ValueError("Choose a supported chart color palette.")
     warnings: list[str] = []
     fig = go.Figure()
     rows_plotted = int(len(frame))
 
-    if chart_type == "bar":
+    if chart_type in {"bar", "count"}:
         x_col = _require_col(frame, x_col, "X-axis")
-        effective_agg = "count" if agg == "none" or not y_col else agg
+        effective_agg = "count" if chart_type == "count" or agg == "none" or not y_col else agg
         if effective_agg != "count":
             y_col = _require_col(frame, y_col, "Y-axis")
             if types[y_col] != "numerical":
@@ -218,7 +235,7 @@ def build_chart(frame: pd.DataFrame, config: dict[str, Any]) -> dict[str, Any]:
         x_label = x_label or x_col
         y_label = y_label or default_y
 
-    elif chart_type == "line":
+    elif chart_type in {"line", "area"}:
         x_col = _require_col(frame, x_col, "X-axis")
         effective_agg = agg
         if effective_agg != "count":
@@ -273,6 +290,7 @@ def build_chart(frame: pd.DataFrame, config: dict[str, Any]) -> dict[str, Any]:
                         x=sub[x_col].tolist(),
                         y=sub["__value__"].tolist(),
                         mode="lines+markers",
+                        fill="tozeroy" if chart_type == "area" else None,
                         name=str(series_name),
                     )
                 )
@@ -282,6 +300,7 @@ def build_chart(frame: pd.DataFrame, config: dict[str, Any]) -> dict[str, Any]:
                     x=plot_df[x_col].tolist(),
                     y=plot_df["__value__"].tolist(),
                     mode="lines+markers",
+                    fill="tozeroy" if chart_type == "area" else None,
                     name=y_col or "Count",
                 )
             )
@@ -295,7 +314,7 @@ def build_chart(frame: pd.DataFrame, config: dict[str, Any]) -> dict[str, Any]:
         x_label = x_label or x_col
         y_label = y_label or default_y
 
-    elif chart_type == "pie":
+    elif chart_type in {"pie", "donut"}:
         x_col = _require_col(frame, x_col, "category")
         effective_agg = "count" if agg == "none" or not y_col else agg
         if effective_agg != "count":
@@ -324,7 +343,7 @@ def build_chart(frame: pd.DataFrame, config: dict[str, Any]) -> dict[str, Any]:
             go.Pie(
                 labels=agg_df[x_col].tolist(),
                 values=agg_df["__value__"].tolist(),
-                hole=0.32,
+                hole=0.58 if chart_type == "donut" else 0.0,
                 textinfo="label+percent",
             )
         )
@@ -418,7 +437,7 @@ def build_chart(frame: pd.DataFrame, config: dict[str, Any]) -> dict[str, Any]:
         x_label = x_label or x_col
         y_label = y_label or "Frequency"
 
-    elif chart_type == "box":
+    elif chart_type in {"box", "violin"}:
         y_col = _require_col(frame, y_col or x_col, "Y-axis numerical field")
         if types[y_col] != "numerical":
             raise ValueError(f"Box plots require a numerical value field. '{y_col}' is {types[y_col]}.")
@@ -438,10 +457,16 @@ def build_chart(frame: pd.DataFrame, config: dict[str, Any]) -> dict[str, Any]:
                 warnings.append(f"Showing top 20 '{group_col}' groups.")
             for group_name in top_groups:
                 sub = work[work[group_col] == group_name]
-                fig.add_trace(go.Box(y=sub[y_col].tolist(), name=str(group_name), boxmean=True))
+                if chart_type == "violin":
+                    fig.add_trace(go.Violin(y=sub[y_col].tolist(), name=str(group_name), box_visible=True, meanline_visible=True))
+                else:
+                    fig.add_trace(go.Box(y=sub[y_col].tolist(), name=str(group_name), boxmean=True))
             x_label = x_label or group_col
         else:
-            fig.add_trace(go.Box(y=work[y_col].tolist(), name=y_col, boxmean=True))
+            if chart_type == "violin":
+                fig.add_trace(go.Violin(y=work[y_col].tolist(), name=y_col, box_visible=True, meanline_visible=True))
+            else:
+                fig.add_trace(go.Box(y=work[y_col].tolist(), name=y_col, boxmean=True))
             x_label = x_label or y_col
 
         title = title or (f"{y_col} by {group_col}" if group_col else f"Box plot of {y_col}")
@@ -487,6 +512,39 @@ def build_chart(frame: pd.DataFrame, config: dict[str, Any]) -> dict[str, Any]:
         x_label = x_label or "Variables"
         y_label = y_label or "Variables"
 
+    elif chart_type == "pair":
+        requested = [str(col) for col in (config.get("columns") or []) if col]
+        selected = [col for col in requested if col in frame.columns and types.get(col) == "numerical"]
+        if len(selected) < 2 or len(selected) > 5:
+            raise ValueError("Pair plots require 2 to 5 selected numerical columns.")
+        work = frame[selected].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
+        if len(work) > 1500:
+            work = work.sample(1500, random_state=42)
+            warnings.append("Sampled 1,500 rows for the pair plot.")
+        dimensions = [{"label": col, "values": work[col].tolist()} for col in selected]
+        fig.add_trace(go.Splom(dimensions=dimensions, diagonal={"visible": True}, marker={"size": 4, "opacity": 0.6}))
+        rows_plotted = int(len(work))
+        title = title or "Pair plot"
+
+    elif chart_type in {"table", "summary_table"}:
+        requested = [str(col) for col in (config.get("columns") or []) if col]
+        columns = [col for col in requested if col in frame.columns]
+        if not columns:
+            raise ValueError("Select at least one column for the table.")
+        if chart_type == "table":
+            sample = frame[columns].head(100).copy().astype("string").fillna("(Missing)")
+            fig.add_trace(go.Table(header={"values": columns}, cells={"values": [sample[col].tolist() for col in columns]}))
+            rows_plotted = len(sample)
+            title = title or "Dataset table preview"
+        else:
+            numeric_columns = [col for col in columns if types[col] == "numerical"]
+            if not numeric_columns:
+                raise ValueError("Select at least one numerical column for a summary statistics table.")
+            summary = frame[numeric_columns].apply(pd.to_numeric, errors="coerce").describe().round(4)
+            fig.add_trace(go.Table(header={"values": ["Statistic", *numeric_columns]}, cells={"values": [summary.index.tolist(), *[summary[col].tolist() for col in numeric_columns]]}))
+            rows_plotted = len(summary)
+            title = title or "Descriptive statistics"
+
     _apply_layout(
         fig,
         title=title,
@@ -494,8 +552,12 @@ def build_chart(frame: pd.DataFrame, config: dict[str, Any]) -> dict[str, Any]:
         y_label=y_label,
         show_legend=show_legend,
         theme=theme,
-        is_pie=(chart_type == "pie"),
+        is_pie=(chart_type in {"pie", "donut"}),
+        is_table=(chart_type in {"table", "summary_table"}),
     )
+    if chart_type in {"table", "summary_table"}:
+        fig.update_layout(margin={"l": 12, "r": 12, "t": 58, "b": 12})
+    fig.update_layout(colorway=_PALETTES[palette])
 
     return {
         "figure": json.loads(fig.to_json()),

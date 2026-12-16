@@ -33,7 +33,7 @@ Three deterministic synthetic CSV files are included under `examples/datasets/`:
 
 Regenerate them with `python examples/generate_datasets.py`. These small datasets contain no real personal or operational data.
 
-On account creation, PyBI creates three editable, account-owned demo projects from these files. Each project includes the untouched source as version 1, a prepared version 2, a two-chart dashboard, and saved correlation, PCA, K-means, and outlier-analysis runs. Signup opens the **Sample Projects** gallery; after a regular sign-in, click the PyBI-Studio logo at the top-left to open it. Open a sample's profiler or full workspace to explore the workflows. Changes are saved only in your account's project copies; the packaged CSV templates remain unchanged.
+The **Sample Projects** gallery reads these packaged examples without creating projects in an account. Users can preview a sample in read-only mode. Choosing **Edit a copy** adds that one project to the signed-in user's Project Hub; processing changes affect that account-owned copy while the packaged original stays unchanged.
 
 ## Included workflows
 
@@ -42,7 +42,7 @@ On account creation, PyBI creates three editable, account-owned demo projects fr
 - Clean data with selectable missing-value, duplicate, outlier, type-conversion, text, row and column operations. Preview the result, inspect generated pandas code, and commit an immutable new version or export CSV.
 - Build interactive bar, line, pie, scatter, histogram, box and correlation heatmap visualizations with field compatibility checks and display settings.
 - Filter by categorical selections, numeric ranges and date ranges. The chart, KPI cards, correlation matrix, table preview and filtered CSV export use the same selected rows. KPI calculations include sum, mean, count, minimum, maximum and standard deviation.
-- Save charts under a report name. Saving another chart with the same report name adds a panel. Dashboard Studio can reopen, edit, reorder and remove panels; export report settings as JSON and filtered data as CSV.
+- Save charts under a report name. Saving another chart with the same report name adds a panel. Dashboard Studio can reopen, edit, reorder and remove panels, then build PDF or PowerPoint reports by adding slides and selecting charts, KPI cards, dataset details, titles, and notes for each slide. Report settings can also be exported as JSON and filtered data as CSV.
 - Compare dataset versions, run supported analytics, inspect lineage and export project archives.
 
 ## Accounts and Supabase Auth
@@ -52,7 +52,7 @@ Sign-in is enabled by default (`AUTH_REQUIRED = True`). Create `.env` from `.env
 - `http://127.0.0.1:8000/auth/callback` and `http://127.0.0.1:8000/reset-password`
 - `http://localhost:8000/auth/callback` and `http://localhost:8000/reset-password`
 
-Successful password sign-in validates the session with the API before opening the user's Project Hub (`/`). Signup also validates the session, creates the user's three editable sample-project copies, and opens the Sample Projects gallery. If email confirmation is enabled, this happens after the confirmation callback validates the session. Configure custom SMTP for reliable delivery. Some Supabase email templates must use `{{ .RedirectTo }}` so the configured callback URL is preserved. Never put a Supabase secret or service-role key in the frontend.
+Successful password sign-in validates the session with the API before opening the user's Project Hub (`/`). Signup also validates the session and opens the user's Project Hub. If email confirmation is enabled, this happens after the confirmation callback validates the session. Samples are copied into the hub only when a user chooses **Edit a copy**. Configure custom SMTP for reliable delivery. Some Supabase email templates must use `{{ .RedirectTo }}` so the configured callback URL is preserved. Never put a Supabase secret or service-role key in the frontend.
 
 To bypass login temporarily for a local feature demo, set `AUTH_REQUIRED = False` in `app/main.py` and restart. This uses one fixed local testing identity; set it back to `True` to restore account-scoped workspaces.
 
@@ -60,7 +60,7 @@ Work created in demo mode belongs to the fixed `local-test-user` identity and is
 
 ## Ollama Copilot
 
-The circular chat button at the bottom-left opens PyBI Copilot. It can answer general questions or use the currently selected project and dataset. Dataset context is resolved server-side after ownership checks and includes project/dataset names, aggregate profile/quality/EDA summaries and recent preparation metrics; raw records and file paths are not sent. With the default local setup, prompts and that context are processed by the Ollama service on this computer. Copilot is advisory and read-only.
+The circular chat button at the bottom-right opens PyBI Copilot. It can answer general questions or use the currently selected project and dataset. Dataset context is resolved server-side after ownership checks and includes project/dataset names, aggregate profile/quality/EDA summaries and recent preparation metrics; raw records and file paths are not sent. With the default local setup, prompts and that context are processed by the Ollama service on this computer. Copilot is advisory and read-only.
 
 To use the local Ollama desktop app:
 

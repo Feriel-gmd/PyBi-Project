@@ -6,30 +6,6 @@ export function redirectToProjectHub() {
   window.location.replace(PROJECT_HUB_PATH);
 }
 
-export function redirectToSampleProjects() {
-  window.location.replace("/?view=samples");
-}
-
-export async function initializeDemoProjects(session) {
-  if (!session?.access_token) {
-    throw new Error("Sign in before creating your personal sample projects.");
-  }
-  const response = await fetch("/api/demo-projects/initialize", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${session.access_token}` },
-  });
-  let data = {};
-  try {
-    data = await response.json();
-  } catch {
-    // The status check below reports non-JSON responses.
-  }
-  if (!response.ok) {
-    throw new Error(data.detail || `Could not create sample projects (${response.status}).`);
-  }
-  return data;
-}
-
 export async function signUp({ name, email, password }) {
   const supabase = await getSupabase();
   const { data, error } = await supabase.auth.signUp({

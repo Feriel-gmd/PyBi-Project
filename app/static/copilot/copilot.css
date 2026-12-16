@@ -38,7 +38,13 @@
 }
 
 .copilot-panel[hidden] { display: none; }
-.copilot-header { display:flex; justify-content:space-between; align-items:center; padding:16px 18px; border-bottom:1px solid #2b3241; background:#1b2030; }
+.copilot-header { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px 14px; border-bottom:1px solid #2b3241; background:#1b2030; }
+.copilot-heading { min-width:0; }
+.copilot-header-actions { display:flex; align-items:center; gap:6px; }
+.copilot-history, .copilot-new { max-width:150px; min-height:32px; padding:5px 8px; border:1px solid #3a4355; border-radius:8px; color:#dce5f5; background:#1e222d; font:inherit; font-size:11px; }
+.copilot-new { cursor:pointer; white-space:nowrap; }
+.copilot-history option { color:#dce5f5; background:#1e222d; }
+.copilot-status { max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .copilot-header strong, .copilot-header span { display:block; }
 .copilot-header span, .copilot-footnote { margin-top:4px; color:#9ca8bd; font-size:11px; }
 .copilot-close { border:0; color:#b9c4d8; background:transparent; font-size:24px; cursor:pointer; }
@@ -57,4 +63,7 @@
 @media (max-width: 600px) {
   .copilot-launcher { right:14px; bottom:14px; width:46px; height:46px; }
   .copilot-panel { right:10px; bottom:70px; width:calc(100vw - 20px); height:min(600px, calc(100vh - 100px)); min-height:0; }
+  .copilot-header { align-items:flex-start; flex-direction:column; }
+  .copilot-header-actions { width:100%; }
+  .copilot-history { flex:1; min-width:0; }
 }

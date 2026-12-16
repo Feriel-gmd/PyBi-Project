@@ -15,10 +15,16 @@ def train_model(
     features: list[str],
     algorithm: str,
     test_size: float,
+    cross_validation_folds: int = 0,
+    numeric_imputation: str = "median",
+    categorical_imputation: str = "most_frequent",
+    scaling: str = "standard",
 ) -> tuple[Any, dict[str, Any]]:
     """Fit preprocessing inside a train/test pipeline and return test metrics."""
     if task not in {"classification", "regression"}:
         raise ValueError("Choose classification or regression.")
+    if numeric_imputation not in {"mean", "median"} or categorical_imputation not in {"most_frequent", "constant"} or scaling not in {"none", "standard", "minmax"}:
+        raise ValueError("Choose supported numeric imputation, category imputation, and scaling settings.")
     if algorithm not in {"logistic_regression", "linear_regression", "random_forest", "decision_tree"}:
         raise ValueError("Choose a supported model algorithm.")
     if target not in frame.columns or target in features:
@@ -38,7 +44,7 @@ def train_model(
     from sklearn.compose import ColumnTransformer
     from sklearn.impute import SimpleImputer
     from sklearn.pipeline import Pipeline
-    from sklearn.preprocessing import OneHotEncoder, StandardScaler
+    from sklearn.preprocessing import OneHotEncoder, StandardScaler, MinMaxScaler
     from sklearn.model_selection import train_test_split
     from sklearn.metrics import (
         accuracy_score,
@@ -49,21 +55,20 @@ def train_model(
         precision_score,
         r2_score,
         recall_score,
+        roc_auc_score,
     )
 
     transformers = []
     if numeric_columns:
-        numeric_pipeline = Pipeline(
-            [
-                ("imputer", SimpleImputer(strategy="median")),
-                ("scale", StandardScaler()),
-            ]
-        )
+        numeric_steps = [("imputer", SimpleImputer(strategy=numeric_imputation))]
+        if scaling != "none":
+            numeric_steps.append(("scale", StandardScaler() if scaling == "standard" else MinMaxScaler()))
+        numeric_pipeline = Pipeline(numeric_steps)
         transformers.append(("numeric", numeric_pipeline, numeric_columns))
     if categorical_columns:
         category_pipeline = Pipeline(
             [
-                ("imputer", SimpleImputer(strategy="most_frequent")),
+                ("imputer", SimpleImputer(strategy=categorical_imputation, fill_value="missing" if categorical_imputation == "constant" else None)),
                 ("encode", OneHotEncoder(handle_unknown="ignore", max_categories=100)),
             ]
         )
@@ -119,6 +124,18 @@ def train_model(
     )
     model.fit(X_train, y_train)
     prediction = model.predict(X_test)
+    estimator = model.named_steps["estimator"]
+    try:
+        transformed_names = model.named_steps["preprocess"].get_feature_names_out()
+        importance_values = getattr(estimator, "feature_importances_", None)
+        if importance_values is None and hasattr(estimator, "coef_"):
+            importance_values = abs(estimator.coef_).mean(axis=0)
+        feature_importance = sorted(
+            [{"feature": str(name), "importance": round(float(value), 6)} for name, value in zip(transformed_names, importance_values)],
+            key=lambda item: item["importance"], reverse=True,
+        )[:30] if importance_values is not None else []
+    except (AttributeError, ValueError):
+        feature_importance = []
 
     if task == "classification":
         metrics: dict[str, Any] = {
@@ -139,13 +156,41 @@ def train_model(
             "confusion_matrix": confusion_matrix(
                 y_test, prediction, labels=model.classes_
             ).tolist(),
+            "feature_importance": feature_importance,
         }
+        if hasattr(model, "predict_proba") and len(model.classes_) >= 2:
+            try:
+                probabilities = model.predict_proba(X_test)
+                metrics["roc_auc"] = round(float(roc_auc_score(y_test, probabilities[:, 1], labels=model.classes_) if len(model.classes_) == 2 else roc_auc_score(y_test, probabilities, labels=model.classes_, multi_class="ovr", average="weighted")), 4)
+                if len(model.classes_) == 2:
+                    metrics["roc_curve"] = _roc_points(y_test, probabilities[:, 1], model.classes_[1])
+            except ValueError:
+                metrics["roc_auc"] = None
     else:
         metrics = {
             "mae": round(float(mean_absolute_error(y_test, prediction)), 4),
             "rmse": round(float(mean_squared_error(y_test, prediction) ** 0.5), 4),
             "r2": round(float(r2_score(y_test, prediction)), 4),
+            "actual_predicted": [[round(float(actual), 6), round(float(predicted), 6)] for actual, predicted in zip(y_test.iloc[:500], prediction[:500])],
+            "residuals": [round(float(actual - predicted), 6) for actual, predicted in zip(y_test.iloc[:500], prediction[:500])],
+            "residual_plot": [[round(float(predicted), 6), round(float(actual - predicted), 6)] for actual, predicted in zip(y_test.iloc[:500], prediction[:500])],
+            "feature_importance": feature_importance,
         }
+
+    if cross_validation_folds:
+        folds = max(2, min(10, int(cross_validation_folds)))
+        from sklearn.model_selection import cross_val_score, StratifiedKFold, KFold
+        if task == "classification":
+            minimum_class_size = int(y.value_counts().min())
+            if minimum_class_size < 2:
+                raise ValueError("Cross-validation needs at least two training examples for each target class.")
+            folds = min(folds, minimum_class_size)
+            cv = StratifiedKFold(n_splits=folds, shuffle=True, random_state=42)
+        else:
+            folds = min(folds, len(y))
+            cv = KFold(n_splits=folds, shuffle=True, random_state=42)
+        scores = cross_val_score(model, X, y, cv=cv, scoring="accuracy" if task == "classification" else "r2", n_jobs=1)
+        metrics["cross_validation"] = {"metric": "accuracy" if task == "classification" else "r2", "folds": folds, "scores": [round(float(score), 4) for score in scores], "mean": round(float(scores.mean()), 4), "std": round(float(scores.std()), 4)}
 
     metrics.update(
         {
@@ -153,6 +198,17 @@ def train_model(
             "test_rows": int(len(X_test)),
             "rows_used": int(len(data)),
             "feature_count": len(features),
+            "preprocessing": {"numeric_imputation": numeric_imputation, "categorical_imputation": categorical_imputation, "scaling": scaling, "categorical_encoding": "one_hot"},
         }
     )
     return model, metrics
+
+
+def _roc_points(y_true: pd.Series, probability: Any, positive_class: Any) -> dict[str, list[float]]:
+    from sklearn.metrics import roc_curve
+    import numpy as np
+    binary = (y_true == positive_class).astype(int)
+    false_positive, true_positive, _ = roc_curve(binary, probability)
+    # Bound the persisted graph payload while retaining curve endpoints.
+    indices = np.linspace(0, len(false_positive) - 1, min(200, len(false_positive))).astype(int)
+    return {"fpr": false_positive[indices].round(5).tolist(), "tpr": true_positive[indices].round(5).tolist()}

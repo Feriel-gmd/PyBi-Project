@@ -9,6 +9,7 @@ def build_authorized_context(
     user_id: str,
     project_id: str | None,
     dataset_id: str | None,
+    version_id: str | None = None,
 ) -> dict[str, Any]:
     from app import main as pybi
     from app.auth_scope import require_dataset_owner, require_project_owner
@@ -33,12 +34,26 @@ def build_authorized_context(
     result: dict[str, Any] = {
         "active_project": project,
         "active_dataset": None,
+        "recent_analysis_runs": [],
+        "recent_model_experiments": [],
     }
+    if project_id:
+        with pybi.db() as connection:
+            analytics = connection.execute(
+                "SELECT kind,result_json,created_at FROM analysis_runs WHERE project_id=? ORDER BY created_at DESC LIMIT 5",
+                (project_id,),
+            ).fetchall()
+            experiments = connection.execute(
+                "SELECT name,task,algorithm,target,version_id,metrics_json,created_at FROM ml_runs WHERE project_id=? ORDER BY created_at DESC LIMIT 5",
+                (project_id,),
+            ).fetchall()
+        result["recent_analysis_runs"] = [{"method": row["kind"], "created_at": row["created_at"], "result": _compact_analysis(json.loads(row["result_json"]))} for row in analytics]
+        result["recent_model_experiments"] = [{"name": row["name"], "task": row["task"], "algorithm": row["algorithm"], "target": row["target"], "version_id": row["version_id"], "metrics": _compact_analysis(json.loads(row["metrics_json"])), "created_at": row["created_at"]} for row in experiments]
     if dataset is None:
         return result
 
     # read_version verifies ownership, the immutable artifact path, and SHA-256.
-    version, _, frame = pybi.read_version(dataset_id)
+    version, _, frame = pybi.read_version(dataset_id, version_id)
     quality = quality_report(frame)
     quality["fields"] = quality["fields"][:40]
     profile = exploratory_summary(frame)
@@ -87,6 +102,8 @@ def build_authorized_context(
         "name": dataset["name"],
         "format": dataset["format"],
         "version": version["label"],
+        "version_id": version["id"],
+        "checksum": version["sha256"],
         "rows": int(len(frame)),
         "columns": int(len(frame.columns)),
         "quality": quality,
@@ -94,3 +111,13 @@ def build_authorized_context(
         "recent_preparation_runs": recent_runs,
     }
     return result
+
+
+def _compact_analysis(value: dict[str, Any]) -> dict[str, Any]:
+    """Keep only small, interpretable metrics; never forward row-level outputs."""
+    allowed = ("method", "rows_used", "features", "explained_variance", "clusters", "inertia", "outliers", "inliers", "noise_points", "p_value", "significant_at_05", "correlation_method", "parameters", "accuracy", "roc_auc", "f1_weighted", "precision_weighted", "recall_weighted", "mae", "rmse", "r2", "target", "version_id")
+    summary = {key: value[key] for key in allowed if key in value}
+    for key in ("features", "explained_variance"):
+        if isinstance(summary.get(key), list):
+            summary[key] = summary[key][:20]
+    return summary

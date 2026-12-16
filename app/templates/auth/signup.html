@@ -28,10 +28,8 @@
     import {
       formatAuthError,
       getSession,
-      initializeDemoProjects,
       resendSignUpEmail,
       redirectToProjectHub,
-      redirectToSampleProjects,
       signOut,
       signUp,
       validateSessionWithServer,
@@ -104,15 +102,8 @@
             message.textContent = "Your account was created, but the PyBI API could not validate the new session. Check the Supabase project settings, then sign in.";
             return;
           }
-          try {
-            await initializeDemoProjects(result.session);
-          } catch (error) {
-            message.className = "auth-message error";
-            message.textContent = `Your account is ready, but sample projects could not be prepared: ${formatAuthError(error)}`;
-            return;
-          }
-          message.textContent = "Your account is ready. Opening your sample projects…";
-          setTimeout(redirectToSampleProjects, 350);
+          message.textContent = "Your account is ready. Opening your Project Hub…";
+          setTimeout(redirectToProjectHub, 350);
         } else {
           sessionStorage.setItem("pybi.pendingSignup", "true");
           message.textContent = "Account created. Check your email for the verification link before signing in.";

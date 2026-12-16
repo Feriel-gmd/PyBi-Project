@@ -17,7 +17,7 @@ PREPARATION_OPERATIONS = {
 
 TRANSFORMATION_OPERATIONS = {
     "scale", "bin", "encode", "date_extract", "derive", "text_feature",
-    "group_aggregate", "melt", "pivot", "feature_select",
+    "derive_conditional", "group_aggregate", "melt", "pivot", "feature_select",
 }
 
 SUPPORTED_OPERATIONS = PREPARATION_OPERATIONS | TRANSFORMATION_OPERATIONS
@@ -279,9 +279,29 @@ def _clean_text(frame: pd.DataFrame, params: dict[str, Any]) -> tuple[pd.DataFra
     if normalization not in {"NFC", "NFKC", "NFD", "NFKD"}:
         raise ValueError("Choose a supported Unicode normalization form.")
     series = series.map(lambda value: unicodedata.normalize(normalization, value) if pd.notna(value) else value)
+    if params.get("remove_accents"):
+        series = series.map(lambda value: "".join(char for char in unicodedata.normalize("NFKD", value) if not unicodedata.combining(char)) if pd.notna(value) else value)
+    remove_pattern = str(params.get("remove_pattern", ""))
+    if remove_pattern:
+        if len(remove_pattern) > 128:
+            raise ValueError("The removal pattern must be 128 characters or fewer.")
+        try:
+            re.compile(remove_pattern)
+        except re.error as error:
+            raise ValueError(f"Invalid removal pattern: {error}") from error
+        series = series.str.replace(remove_pattern, "", regex=True)
+    standardized = bool(params.get("standardize_categories"))
+    if standardized:
+        normalized = series.str.strip().str.replace(r"\s+", " ", regex=True).str.casefold()
+        canonical = {}
+        for key, group in series.groupby(normalized, dropna=True):
+            canonical[key] = group.value_counts().index[0]
+        series = normalized.map(canonical).where(normalized.notna(), series)
     result = frame.copy()
     result[column] = series
-    return result, {"column": column, "case": case, "unicode_normalization": normalization}
+    return result, {"column": column, "case": case, "unicode_normalization": normalization,
+                    "remove_accents": bool(params.get("remove_accents")), "remove_pattern": remove_pattern,
+                    "standardize_categories": standardized}
 
 
 def _replace_values(frame: pd.DataFrame, params: dict[str, Any]) -> tuple[pd.DataFrame, dict[str, Any]]:
@@ -575,6 +595,34 @@ def _derive(frame: pd.DataFrame, params: dict[str, Any]) -> tuple[pd.DataFrame, 
     return result, {"left": left, "right": right_column or None, "operation": operation, "output": output}
 
 
+def _derive_conditional(frame: pd.DataFrame, params: dict[str, Any]) -> tuple[pd.DataFrame, dict[str, Any]]:
+    column = str(params.get("column", ""))
+    _require_columns(frame, [column])
+    operator = str(params.get("operator", "equals"))
+    expected = params.get("condition_value", "")
+    series = frame[column]
+    if operator == "equals":
+        expected_value = float(expected) if pd.api.types.is_numeric_dtype(series.dtype) else expected
+        mask = series.eq(expected_value)
+    elif operator == "not_equals":
+        expected_value = float(expected) if pd.api.types.is_numeric_dtype(series.dtype) else expected
+        mask = series.ne(expected_value)
+    elif operator == "greater": mask = pd.to_numeric(series, errors="coerce").gt(float(expected))
+    elif operator == "greater_equal": mask = pd.to_numeric(series, errors="coerce").ge(float(expected))
+    elif operator == "less": mask = pd.to_numeric(series, errors="coerce").lt(float(expected))
+    elif operator == "less_equal": mask = pd.to_numeric(series, errors="coerce").le(float(expected))
+    elif operator == "contains": mask = series.astype("string").str.contains(str(expected), case=False, regex=False, na=False)
+    elif operator == "is_missing": mask = series.isna()
+    elif operator == "not_missing": mask = series.notna()
+    else: raise ValueError("Choose a supported conditional feature rule.")
+    output = _output_name(frame, params.get("output"))
+    result = frame.copy()
+    result[output] = np.where(mask.fillna(False), params.get("true_value", 1), params.get("false_value", 0))
+    return result, {"column": column, "operator": operator, "condition_value": expected,
+                    "true_value": params.get("true_value", 1), "false_value": params.get("false_value", 0),
+                    "output": output, "matching_rows": int(mask.fillna(False).sum())}
+
+
 def _text_feature(frame: pd.DataFrame, params: dict[str, Any]) -> tuple[pd.DataFrame, dict[str, Any]]:
     column, feature = str(params.get("column", "")), str(params.get("feature", "length"))
     _require_columns(frame, [column])
@@ -705,6 +753,7 @@ _OPERATIONS = {
     "encode": _encode,
     "date_extract": _date_extract,
     "derive": _derive,
+    "derive_conditional": _derive_conditional,
     "text_feature": _text_feature,
     "group_aggregate": _group_aggregate,
     "melt": _melt,

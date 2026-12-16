@@ -40,6 +40,7 @@ const pageNames = {
   hub: "Project Hub",
   samples: "Sample Projects",
   data: "Data Hub",
+  merge: "Merge & Combine",
   profile: "Profiler & Quality",
   prep: "Prep & Transform",
   eda: "EDA & Viz Studio",
@@ -182,6 +183,8 @@ function render() {
     renderDemoProjects();
   } else if (state.page === "data") {
     renderData();
+  } else if (state.page === "merge") {
+    PybiMergeUI.render(pageContext());
   } else if (state.page === "profile") {
     state.datasetId ? showProfile(state.datasetId) : renderData();
   } else if (state.page === "prep") {
@@ -421,72 +424,63 @@ async function openDemoProject(projectId, datasetId, page) {
 }
 
 async function renderDemoProjects() {
-  content.innerHTML = heading(
-    "STARTER PROJECTS",
-    "Sample Projects",
-    "Explore three preconfigured projects. These are editable copies saved only in your account; the packaged example files stay unchanged."
-  ) + '<div class="panel"><p class="muted">Preparing your personal sample projects…</p></div>';
-
+  content.innerHTML = heading("STARTER PROJECTS", "Sample Projects", "Browse the packaged examples. They stay read-only until you choose to edit a copy.") + '<div class="panel"><p class="muted">Loading sample projects…</p></div>';
   try {
-    const result = await api("/api/demo-projects/initialize", { method: "POST" });
+    const result = await api("/api/demo-projects");
     if (state.page !== "samples") return;
-    await loadProjects();
-    const projects = result.projects || [];
-    const cards = projects.map((project) => `
+    const cards = (result.projects || []).map((project) => `
       <article class="project-card sample-project-card">
         <div class="project-card-head">
           <div class="project-title"><span class="folder-icon">${folderIcon}</span><span>${esc(project.project_name)}</span></div>
           <div class="project-path">${esc(project.dataset_name)} · ${Number(project.row_count).toLocaleString()} rows · ${project.column_count} columns</div>
           <p class="sample-project-description">${esc(project.description)}</p>
         </div>
-        <div class="project-metrics">
-          ${metric("▤", "Dataset", 1)}
-          ${metric("♧", "Versions", project.version_count)}
-          ${metric("▦", "Dashboards", project.dashboard_count)}
-          ${metric("⌁", "Analysis runs", project.analysis_count)}
-        </div>
-        <div class="project-card-footer">
-          <span>Personal editable copy</span>
-          <div class="project-card-actions">
-            <button class="btn small" data-demo-workspace="${esc(project.project_id)}" data-demo-dataset="${esc(project.dataset_id)}">Open project</button>
-            <button class="btn primary small" data-demo-profile="${esc(project.project_id)}" data-demo-dataset="${esc(project.dataset_id)}">Open profiler</button>
-          </div>
-        </div>
-      </article>
-    `).join("");
-    content.innerHTML = heading(
-      "STARTER PROJECTS",
-      "Sample Projects",
-      "Try the full workflow with preconfigured datasets, cleaned versions, dashboards, and saved analytics.",
-      '<button class="btn" id="samples-back-hub">← My Project Hub</button>'
-    ) + (cards ? `<div class="project-grid">${cards}</div>` : empty("No sample projects available", "Try again in a moment."));
-
+        <div class="project-metrics">${metric("▤", "Dataset", 1)}${metric("♧", "Versions", project.version_count)}${metric("▦", "Dashboards", project.dashboard_count)}${metric("⌁", "Analysis runs", project.analysis_count)}</div>
+        <div class="project-card-footer"><span>Read-only example</span><div class="project-card-actions">
+          <button class="btn small" data-demo-view="${esc(project.key)}">View sample</button>
+          <button class="btn primary small" data-demo-copy="${esc(project.key)}">Edit a copy</button>
+        </div></div>
+      </article>`).join("");
+    content.innerHTML = heading("STARTER PROJECTS", "Sample Projects", "Preview each packaged example, then add an editable copy to your Project Hub when you are ready.", '<button class="btn" id="samples-back-hub">← My Project Hub</button>') + (cards ? `<div class="project-grid">${cards}</div>` : empty("No sample projects available", "Try again in a moment."));
     $("#samples-back-hub")?.addEventListener("click", () => setPage("hub"));
-    $$("[data-demo-profile]").forEach((button) => {
-      button.addEventListener("click", () => openDemoProject(
-        button.dataset.demoProfile,
-        button.dataset.demoDataset,
-        "profile"
-      ));
-    });
-    $$("[data-demo-workspace]").forEach((button) => {
-      button.addEventListener("click", () => openDemoProject(
-        button.dataset.demoWorkspace,
-        button.dataset.demoDataset,
-        "data"
-      ));
-    });
+    $$('[data-demo-view]').forEach((button) => button.addEventListener("click", () => viewDemoProject(button.dataset.demoView)));
+    $$('[data-demo-copy]').forEach((button) => button.addEventListener("click", () => copyDemoProject(button.dataset.demoCopy, button)));
   } catch (error) {
     if (state.page !== "samples") return;
-    content.innerHTML = heading(
-      "STARTER PROJECTS",
-      "Sample Projects",
-      "Your personal demo copies could not be loaded."
-    ) + `<div class="panel"><p class="text-amber">${esc(error.message)}</p><button class="btn primary" id="samples-retry">Try again</button></div>`;
+    content.innerHTML = heading("STARTER PROJECTS", "Sample Projects", "The packaged sample projects could not be loaded.") + `<div class="panel"><p class="text-amber">${esc(error.message)}</p><button class="btn primary" id="samples-retry">Try again</button></div>`;
     $("#samples-retry")?.addEventListener("click", renderDemoProjects);
   }
 }
 
+async function viewDemoProject(key) {
+  showModal("Sample project", "Read-only preview of the packaged example.", '<p class="muted">Loading preview…</p>');
+  try {
+    const project = await api(`/api/demo-projects/${encodeURIComponent(key)}`);
+    const frame = project.original;
+    const columns = frame.schema.map((column) => column.name);
+    const rows = frame.sample.map((row) => `<tr>${columns.map((column) => `<td>${esc(row[column])}</td>`).join("")}</tr>`).join("");
+    const table = `<div class="table-wrap"><table><thead><tr>${columns.map((column) => `<th>${esc(column)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
+    const body = `<p>${esc(project.description)}</p><div class="project-metrics">${metric("▤", "Original", `${Number(frame.rows).toLocaleString()} rows · ${frame.columns} columns`)}${metric("✓", "Prepared preview", `${Number(project.prepared.rows).toLocaleString()} rows · ${project.prepared.columns} columns`)}</div><p class="muted">Original data preview · first ${frame.sample.length} rows</p>${table}<p class="muted">Viewing does not create a project. Choose “Edit a copy” to add this example to your Project Hub.</p>`;
+    showModal(project.project_name, `${project.dataset_name} · read-only sample`, body, `<button class="btn primary" id="demo-copy-from-preview" data-key="${esc(key)}">Edit a copy</button>`);
+    $("#demo-copy-from-preview")?.addEventListener("click", (event) => copyDemoProject(event.currentTarget.dataset.key));
+  } catch (error) {
+    showModal("Sample preview unavailable", "Could not read this packaged example.", `<p class="text-amber">${esc(error.message)}</p>`);
+  }
+}
+
+async function copyDemoProject(key, button) {
+  if (button) button.disabled = true;
+  try {
+    const project = await api(`/api/demo-projects/${encodeURIComponent(key)}/copy`, { method: "POST" });
+    closeModal();
+    toast("Editable copy added to your Project Hub.");
+    await loadProjects();
+    await openProject(project.project_id);
+  } catch (error) {
+    toast(error.message, true);
+    if (button) button.disabled = false;
+  }
+}
 // ---------------------------------------------------------------------------
 // Data Hub page
 // ---------------------------------------------------------------------------
@@ -555,6 +549,7 @@ function renderData() {
       `
         <button class="btn" id="back-hub">← Projects</button>
         <button class="btn" id="open-explorer">⊞ Project Explorer</button>
+        <button class="btn" id="open-merge" ${state.datasets.length < 2 ? "disabled title=\"Import at least two datasets to combine them\"" : ""}>⇄ Merge &amp; Combine</button>
         <button class="btn primary" id="open-import">＋ Add datasets</button>
       `
     ) +
@@ -573,7 +568,7 @@ function renderData() {
         <div class="panel-title">
           <div>
             <h2>Datasets</h2>
-            <p>Original imports are immutable; processing saves a new version. Compare keeps datasets separate.</p>
+            <p>Original imports are immutable; processing saves versions. Compare keeps datasets separate; merge creates a tracked result.</p>
           </div>
           <div class="button-row">
             <button class="btn" id="compare-datasets" disabled>Compare selected (0)</button>
@@ -630,6 +625,7 @@ function renderData() {
   $("#back-hub")?.addEventListener("click", () => setPage("hub"));
   $("#open-explorer")?.addEventListener("click", showProjectExplorer);
   $("#open-import")?.addEventListener("click", openImport);
+  $("#open-merge")?.addEventListener("click", () => setPage("merge"));
   $("#dataset-search")?.addEventListener("input", (e) => loadDatasets(e.target.value));
   wireDropTarget("#data-empty-dropzone", (files) => {
     openImport();
@@ -1115,7 +1111,9 @@ function renderPreview(info, index) {
       </table>
     </div>
     <div class="muted" style="font-size:9px;margin-top:7px">
-      Showing ${Math.min(8, info.rows)} sample rows · ${esc(info.sheet || info.encoding || "")}
+      Showing ${Math.min(8, info.rows)} sample rows · ${info.format === "CSV"
+        ? `Encoding: ${esc(info.encoding || "unknown")} · Delimiter: ${info.delimiter === "\t" ? "TAB" : esc(info.delimiter || "unknown")}`
+        : `Sheet: ${esc(info.sheet || "default")}`}
     </div>
     ${info.warnings?.map((w) => `<div class="preview-warning">⚠ ${esc(w)}</div>`).join("") || ""}
   `;
@@ -1242,6 +1240,73 @@ async function showVersions(id) {
 // Profiler
 // ---------------------------------------------------------------------------
 
+function profileBars(labels, values, ariaLabel) {
+  if (!values?.length) return '<p class="muted">No chartable values for this column.</p>';
+  const width = 520;
+  const height = 190;
+  const left = 30;
+  const top = 12;
+  const plotHeight = 128;
+  const plotWidth = width - left - 14;
+  const maximum = Math.max(...values, 1);
+  const slot = plotWidth / values.length;
+  const bars = values.map((value, index) => {
+    const barHeight = Math.max(1, (value / maximum) * plotHeight);
+    const x = left + index * slot + slot * 0.14;
+    const y = top + plotHeight - barHeight;
+    return `<g><rect x="${x}" y="${y}" width="${slot * 0.72}" height="${barHeight}" rx="3"><title>${esc(labels[index])}: ${Number(value).toLocaleString()}</title></rect><text x="${left + index * slot + slot / 2}" y="${top + plotHeight + 18}" text-anchor="middle">${esc(String(labels[index]).slice(0, 12))}</text></g>`;
+  }).join("");
+  return `<svg class="profile-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(ariaLabel)}"><line x1="${left}" y1="${top + plotHeight}" x2="${width - 12}" y2="${top + plotHeight}" class="profile-chart-axis"/>${bars}</svg>`;
+}
+
+function profileVisualizationCards(result) {
+  const charts = result.visualizations || { numeric: [], categorical: [] };
+  const cards = [
+    ...(charts.numeric || []).map((chart) => ({
+      title: `${chart.column} · distribution`,
+      subtitle: "Numeric value frequency",
+      labels: chart.labels,
+      values: chart.after,
+    })),
+    ...(charts.categorical || []).map((chart) => ({
+      title: `${chart.column} · top values`,
+      subtitle: "Category frequency",
+      labels: chart.labels,
+      values: chart.after,
+    })),
+  ];
+  const missingChart = charts.missingness?.length
+    ? `<article class="panel profile-chart-card"><div class="panel-title"><div><h3>Missing values by column</h3><p>Percent of rows with missing or blank values</p></div></div>${profileBars(charts.missingness.map((item) => item.column), charts.missingness.map((item) => item.percent), "Missing percentage by column")}</article>`
+    : "";
+  const dateCharts = (charts.dates || []).map((chart) => `<article class="panel profile-chart-card"><div class="panel-title"><div><h3>${esc(chart.column)} · monthly trend</h3><p>Rows per month</p></div></div>${profileBars(chart.labels, chart.counts, `${chart.column} monthly record counts`)}</article>`).join("");
+  const correlation = charts.correlation;
+  const correlationChart = correlation ? `<article class="panel profile-chart-card profile-correlation-card"><div class="panel-title"><div><h3>Numeric correlation</h3><p>Pearson correlation across up to 12 numeric columns</p></div></div><div class="profile-correlation-wrap"><table class="profile-correlation"><thead><tr><th></th>${correlation.columns.map((name) => `<th title="${esc(name)}">${esc(name.slice(0, 9))}</th>`).join("")}</tr></thead><tbody>${correlation.matrix.map((row, rowIndex) => `<tr><th title="${esc(correlation.columns[rowIndex])}">${esc(correlation.columns[rowIndex].slice(0, 9))}</th>${row.map((value, colIndex) => { const alpha = .12 + Math.abs(value) * .78; const color = value >= 0 ? `rgba(59,130,246,${alpha})` : `rgba(139,92,246,${alpha})`; return `<td style="background:${color}" title="${esc(correlation.columns[rowIndex])} × ${esc(correlation.columns[colIndex])}: ${Number(value).toFixed(3)}">${Number(value).toFixed(2)}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div></article>` : "";
+  if (!cards.length && !missingChart && !dateCharts && !correlationChart) return '<div class="panel"><p class="muted">This dataset has no columns suitable for automatic charts.</p></div>';
+  return `<div class="profile-chart-grid">${missingChart}${correlationChart}${dateCharts}${cards.map((chart) => `
+    <article class="panel profile-chart-card">
+      <div class="panel-title"><div><h3>${esc(chart.title)}</h3><p>${esc(chart.subtitle)}</p></div></div>
+      ${profileBars(chart.labels, chart.values, chart.title)}
+    </article>`).join("")}</div>`;
+}
+
+function formatProfileBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return `${value} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let size = value / 1024;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1; }
+  return `${size.toFixed(1)} ${units[unit]}`;
+}
+
+function renderQualityIssues(result) {
+  const issues = result.quality_issues || [];
+  const detail = issues.length
+    ? `<ul>${issues.map((item) => `<li class="${item.severity === "warning" ? "text-amber" : "muted"}">${esc(item.message)}</li>`).join("")}</ul>`
+    : '<p class="text-green">No notable data quality issues detected.</p>';
+  return `<section class="panel profile-quality-panel"><div class="panel-title"><div><h2>Data quality report</h2><p>Automatic checks for missingness, duplicates, invalid values, and low-variation columns.</p></div><strong class="profile-quality-score ${result.quality_score < 70 ? "text-amber" : "text-green"}">${result.quality_score}<small>/100</small></strong></div>${detail}</section>`;
+}
+
 async function showProfile(id) {
   try {
     state.datasetId = id;
@@ -1262,30 +1327,27 @@ async function showProfile(id) {
         "Quality overview for the active immutable dataset version.",
         `
           <button class="btn" id="prof-back">← Data Hub</button>
+          <button class="btn" id="prof-report">⇩ Quality report</button>
           <button class="btn" id="prof-export">⇩ Export</button>
         `
       ) +
       `
-        <div class="stats-row">
-          <div class="stat-card">
-            <small>Rows × columns</small>
-            <strong>${result.rows.toLocaleString()} × ${result.columns}</strong>
-          </div>
-          <div class="stat-card">
-            <small>Missing cells</small>
-            <strong class="${result.missing_percent > 5 ? "text-amber" : "text-green"}">
-              ${result.missing_percent}%
-            </strong>
-          </div>
-          <div class="stat-card">
-            <small>Duplicate rows</small>
-            <strong>${result.duplicate_rows.toLocaleString()}</strong>
-          </div>
-          <div class="stat-card">
-            <small>Active version</small>
-            <strong style="font:13px var(--mono)">${esc(dataset?.active_version_number || 1)}</strong>
-          </div>
+        <div class="profile-summary-grid">
+          <div class="stat-card"><small>Dimensions</small><strong>${result.rows.toLocaleString()} × ${result.columns}</strong><span>${result.type_counts.numerical} numeric · ${result.type_counts.categorical} categorical · ${result.type_counts.datetime} date</span></div>
+          <div class="stat-card"><small>File · memory</small><strong>${formatProfileBytes(result.file_size_bytes)}</strong><span>${formatProfileBytes(result.memory_size_bytes)} in memory</span></div>
+          <div class="stat-card"><small>Data health</small><strong class="${result.quality_score < 70 ? "text-amber" : "text-green"}">${result.quality_score}/100</strong><span>heuristic quality score</span></div>
+          <div class="stat-card"><small>Missing / blank</small><strong class="${result.missing_percent > 5 ? "text-amber" : "text-green"}">${result.missing_percent}%</strong><span>${result.missing_cells.toLocaleString()} cells</span></div>
+          <div class="stat-card"><small>Duplicate rows</small><strong>${result.duplicate_rows.toLocaleString()}</strong><span>${result.duplicate_percent}% of rows</span></div>
         </div>
+
+        <section class="profile-visualizations" aria-label="Automatic dataset visualizations">
+          <div class="panel-title profile-visualization-heading">
+            <div><h2>Automatic visualizations</h2><p>Distribution, missingness, date trends, category frequencies, and numeric relationships where the data supports them.</p></div>
+          </div>
+          ${profileVisualizationCards(result)}
+        </section>
+
+        ${renderQualityIssues(result)}
 
         <div class="panel">
           <div class="panel-title">
@@ -1301,24 +1363,23 @@ async function showProfile(id) {
                 (f) => `
                   <article class="field-card">
                     <h3>${esc(f.name)}</h3>
-                    <p>${esc(f.type)} · ${f.unique.toLocaleString()} unique</p>
-                    <p>
-                      Missing:
-                      <span class="${f.missing ? "text-amber" : "text-green"}">
-                        ${f.missing.toLocaleString()}
-                      </span>
-                      / ${result.rows.toLocaleString()}
-                    </p>
+                    <p>${esc(f.type)} · ${f.unique.toLocaleString()} unique (${f.cardinality_percent}%)</p>
+                    <p>Missing: <span class="${f.missing ? "text-amber" : "text-green"}">${f.missing.toLocaleString()} (${f.missing_percent}%)</span></p>
+                    ${f.constant ? '<span class="profile-flag constant">Constant</span>' : f.near_constant ? '<span class="profile-flag near-constant">Near constant</span>' : ""}
                     ${
                       f.mean !== undefined
                         ? `
-                          <p>Mean ${f.mean ?? "—"} · Median ${f.median ?? "—"}</p>
-                          <p>Range ${f.min ?? "—"} – ${f.max ?? "—"}</p>
+                          <p>Mean ${f.mean ?? "—"} · Median ${f.median ?? "—"} · Std ${f.std ?? "—"}</p>
+                          <p>Min ${f.min ?? "—"} · Q1 ${f.q1 ?? "—"} · Q3 ${f.q3 ?? "—"} · Max ${f.max ?? "—"}</p>
+                          <p class="${f.outlier_count ? "text-amber" : "text-green"}">IQR outliers: ${Number(f.outlier_count || 0).toLocaleString()} (${f.outlier_percent || 0}%)</p>
                         `
                         : ""
                     }
+                    ${f.invalid_dates ? `<p class="text-amber">Invalid dates: ${f.invalid_dates}</p>` : ""}
+                    ${f.frequencies?.length ? `<div class="profile-frequency-list"><strong>Frequent values</strong>${f.frequencies.slice(0, 8).map((entry) => `<span title="${esc(entry.value)}">${esc(entry.value)} <b>${entry.count.toLocaleString()}</b></span>`).join("")}</div>` : ""}
+                    ${f.consistency_warnings?.map((warning) => `<p class="text-amber">${esc(warning)}</p>`).join("") || ""}
                     <div class="profile-bar">
-                      <i style="width:${result.rows ? Math.max(0, 100 - (f.missing / result.rows) * 100) : 0}%"></i>
+                      <i style="width:${Math.max(0, 100 - f.missing_percent)}%"></i>
                     </div>
                   </article>
                 `
@@ -1330,6 +1391,15 @@ async function showProfile(id) {
 
     $("#prof-back").addEventListener("click", () => setPage("data"));
     $("#prof-export").addEventListener("click", () => downloadDataset(id));
+    $("#prof-report").addEventListener("click", () => {
+      const report = { generated_at: new Date().toISOString(), dataset: dataset?.name || "Dataset", version_id: result.version_id, ...result };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${(dataset?.name || "dataset").replace(/[^a-z0-9_-]+/gi, "-")}-quality-report.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+    });
     $("#profile-versions").addEventListener("click", () => showVersions(id));
   } catch (e) {
     toast(e.message, true);

@@ -68,7 +68,10 @@
     } catch {
       sessionStorage.removeItem("pybi.dashboardChartEdit");
     }
-    const selectedVersionId = pendingEdit?.panel?.version_id || dataset.active_version_id;
+    const versions = await context.api(`/api/datasets/${dataset.id}/versions`);
+    const savedVersionId = context.state.edaVersions?.[dataset.id];
+    const selectedVersionId = pendingEdit?.panel?.version_id || (versions.some((version) => version.id === savedVersionId) ? savedVersionId : dataset.active_version_id);
+    const selectedVersion = versions.find((version) => version.id === selectedVersionId) || versions[0];
 
     context.content.innerHTML = context.heading(
       "EDA & VIZ STUDIO", escapeHtml(dataset.name),
@@ -99,14 +102,23 @@
 
       context.content.innerHTML = context.heading(
         "EDA & VIZ STUDIO", escapeHtml(dataset.name),
-        `${Number(data.rows).toLocaleString()} rows · version ${escapeHtml(dataset.active_version_number || 1)} · Interactive Plotly studio`
+        `${Number(data.rows).toLocaleString()} rows · ${escapeHtml(selectedVersion?.label || "Selected version")} · Interactive Plotly studio`
       ) + `
+        <div class="form-field eda-version-select"><label for="eda-version">Dataset version</label><select id="eda-version" class="select" ${pendingEdit ? "disabled" : ""}>${versions.map((version) => `<option value="${escapeHtml(version.id)}" ${version.id === selectedVersionId ? "selected" : ""}>${escapeHtml(version.label)} · ${Number(version.row_count).toLocaleString()} rows</option>`).join("")}</select></div>
         <div class="stats-row">
           <div class="stat-card"><small>Rows (filtered)</small><strong id="eda-filtered-row-count">${Number(data.rows).toLocaleString()}</strong></div>
           <div class="stat-card"><small>Numerical fields</small><strong>${numericFields.length}</strong></div>
           <div class="stat-card"><small>Categorical fields</small><strong>${categoricalFields.length}</strong></div>
           <div class="stat-card"><small>Date / Time fields</small><strong>${datetimeFields.length}</strong></div>
         </div>
+        <section class="panel eda-summary-panel"><div class="panel-title"><div><h2>Automated exploratory summary</h2><p>Descriptive statistics and data patterns for this exact version.</p></div><span class="tag original">${Number(data.duplicate_rows || 0).toLocaleString()} duplicate rows</span></div>
+          <div class="eda-insights">${(data.automated_summary || []).map((item) => `<p>${escapeHtml(item)}</p>`).join("")}</div>
+          ${Object.keys(data.numeric_statistics || {}).length ? `<div class="table-wrap"><table><thead><tr><th>Numeric field</th><th>Mean</th><th>Median</th><th>Std dev</th><th>Min</th><th>Q1</th><th>Q3</th><th>Max</th></tr></thead><tbody>${Object.entries(data.numeric_statistics).map(([name, stats]) => `<tr><th>${escapeHtml(name)}</th>${["mean", "50%", "std", "min", "25%", "75%", "max"].map((key) => `<td class="mono">${stats[key] == null ? "—" : Number(stats[key]).toLocaleString(undefined, { maximumFractionDigits: 3 })}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : ""}
+          ${data.missing_analysis?.length ? `<p class="muted">Missing values: ${data.missing_analysis.map((item) => `${escapeHtml(item.column)} ${item.count.toLocaleString()} (${item.percent}%)`).join(" · ")}</p>` : '<p class="muted">No missing values detected.</p>'}
+          ${data.trend_analysis?.length ? `<h3>Trend analysis</h3><div class="eda-trend-list">${data.trend_analysis.map((trend) => `<p><strong>${escapeHtml(trend.value_column)}</strong> ${escapeHtml(trend.direction)} by month using ${escapeHtml(trend.date_column)} · ${trend.points.length} periods</p>`).join("")}</div>` : ""}
+          ${data.outlier_analysis?.length ? `<h3>Potential numeric outliers (IQR rule)</h3><p class="muted">${data.outlier_analysis.filter((item) => item.count).map((item) => `${escapeHtml(item.column)}: ${item.count.toLocaleString()}`).join(" · ") || "No IQR outliers found."}</p>` : ""}
+          <h3>Automatic distribution previews</h3><div class="eda-distribution-grid">${Object.entries(data.distributions || {}).slice(0, 8).map(([name, distribution]) => `<article class="eda-distribution-card"><strong>${escapeHtml(name)}</strong><small>${distribution.kind === "numeric" ? "Numerical distribution" : "Top value frequencies"}</small>${renderBars(distribution.labels || [], distribution.values || [])}</article>`).join("") || '<p class="muted">No distribution summaries available.</p>'}</div>
+        </section>
         <section class="panel">
           <div class="panel-title">
             <div>
@@ -125,10 +137,17 @@
                 <option value="bar">Bar chart</option>
                 <option value="line">Line chart</option>
                 <option value="pie">Pie chart</option>
+                <option value="donut">Donut chart</option>
                 <option value="scatter">Scatter plot</option>
                 <option value="histogram">Histogram</option>
                 <option value="box">Box plot</option>
+                <option value="violin">Violin plot</option>
+                <option value="area">Area chart</option>
+                <option value="count">Count plot</option>
                 <option value="heatmap">Correlation heatmap</option>
+                <option value="pair">Pair plot</option>
+                <option value="table">Data table</option>
+                <option value="summary_table">Summary statistics table</option>
               </select>
             </div>
             <div class="form-field" id="field-x-wrap">
@@ -190,11 +209,12 @@
           </div>
 
           <div class="form-field" id="field-heatmap-wrap" hidden>
-            <label>Numerical columns for correlation heatmap (choose 2+)</label>
+            <label id="multi-column-chart-label">Numerical columns for correlation heatmap (choose 2+)</label>
             <div class="check-list" id="heatmap-columns">
               ${numericFields.map((name, idx) => `<label class="check-option"><input type="checkbox" value="${escapeHtml(name)}" data-heatmap-col ${idx < 8 ? "checked" : ""}><span>${escapeHtml(name)}</span></label>`).join("") || '<p class="muted">No numerical columns available.</p>'}
             </div>
           </div>
+          <div class="form-field" id="field-table-wrap" hidden><label id="table-columns-label">Columns</label><div class="check-list" id="table-columns">${allFields.map((name, idx) => `<label class="check-option"><input type="checkbox" value="${escapeHtml(name)}" data-table-col ${idx < 6 ? "checked" : ""}><span>${escapeHtml(name)}</span></label>`).join("") || '<p class="muted">No columns available.</p>'}</div></div>
 
           <details class="viz-display-details">
             <summary>Display settings (title, axis labels, legend) &amp; save to dashboard</summary>
@@ -203,6 +223,7 @@
               <div class="form-field"><label for="chart-xlabel">X-axis label</label><input id="chart-xlabel" class="input" placeholder="Default column name"></div>
               <div class="form-field"><label for="chart-ylabel">Y-axis label</label><input id="chart-ylabel" class="input" placeholder="Default metric label"></div>
               <div class="form-field viz-legend-toggle"><label class="check-option"><input id="chart-legend" type="checkbox" checked><span>Show legend</span></label></div>
+              <div class="form-field"><label for="chart-palette">Color palette</label><select id="chart-palette" class="select"><option value="precision_blue">Precision blue</option><option value="emerald">Emerald</option><option value="warm">Warm</option><option value="colorful">Colorful</option></select></div>
             </div>
             <div class="chart-controls">
               <div class="form-field"><label for="dashboard-name">Save to Dashboard Studio as</label><input id="dashboard-name" class="input" placeholder="e.g. Revenue by region"></div>
@@ -319,15 +340,21 @@
         const colorWrap = document.querySelector("#field-color-wrap");
         const binsWrap = document.querySelector("#field-bins-wrap");
         const heatmapWrap = document.querySelector("#field-heatmap-wrap");
+        const tableWrap = document.querySelector("#field-table-wrap");
         const xLabelEl = document.querySelector("#label-chart-x");
         const yLabelEl = document.querySelector("#label-chart-y");
 
-        xWrap.hidden = chartType === "heatmap";
-        yWrap.hidden = chartType === "histogram" || chartType === "heatmap";
-        aggWrap.hidden = !["bar", "line", "pie"].includes(chartType);
-        colorWrap.hidden = ["pie", "heatmap", "box"].includes(chartType);
+        xWrap.hidden = ["heatmap", "pair", "table", "summary_table"].includes(chartType);
+        yWrap.hidden = ["histogram", "heatmap", "pair", "count", "table", "summary_table"].includes(chartType);
+        aggWrap.hidden = !["bar", "line", "area", "pie", "donut"].includes(chartType);
+        colorWrap.hidden = ["pie", "donut", "heatmap", "pair", "violin", "box", "count", "table", "summary_table"].includes(chartType);
         binsWrap.hidden = chartType !== "histogram";
-        heatmapWrap.hidden = chartType !== "heatmap";
+        heatmapWrap.hidden = !["heatmap", "pair"].includes(chartType);
+        tableWrap.hidden = !["table", "summary_table"].includes(chartType);
+        document.querySelector("#table-columns-label").textContent = chartType === "summary_table" ? "Numeric columns for descriptive statistics" : "Columns to include (first 100 rows)";
+        document.querySelector("#multi-column-chart-label").textContent = chartType === "pair"
+          ? "Numerical columns for pair plot (choose 2–5)"
+          : "Numerical columns for correlation heatmap (choose 2+)";
 
         // Aggregation options: "none" only applies to line charts.
         [...aggSelect.options].forEach((opt) => {
@@ -336,25 +363,25 @@
         if (aggSelect.value === "none" && chartType !== "line") {
           aggSelect.value = numericFields.length ? "mean" : "count";
         }
-        if (!numericFields.length && ["bar", "line", "pie"].includes(chartType)) {
+        if (!numericFields.length && ["bar", "line", "area", "pie", "donut"].includes(chartType)) {
           aggSelect.value = "count";
         }
 
-        if (chartType === "bar") {
+        if (["bar", "count"].includes(chartType)) {
           xLabelEl.textContent = "Category / X-axis";
           yLabelEl.textContent = "Value / Y-axis";
           const xChoices = [...categoricalFields, ...datetimeFields, ...numericFields];
           setOptions(xSelect, xChoices, "", categoricalFields[0] || xChoices[0] || "");
           setOptions(ySelect, numericFields, aggSelect.value === "count" ? "Row count" : "", numericFields[0] || "");
           setOptions(colorSelect, categoricalFields, "None");
-        } else if (chartType === "line") {
+        } else if (["line", "area"].includes(chartType)) {
           xLabelEl.textContent = "Time / Sequence (X-axis)";
           yLabelEl.textContent = "Value (Y-axis)";
           const xChoices = [...datetimeFields, ...numericFields, ...categoricalFields];
           setOptions(xSelect, xChoices, "", datetimeFields[0] || xChoices[0] || "");
           setOptions(ySelect, numericFields, aggSelect.value === "count" ? "Row count" : "", numericFields[0] || "");
           setOptions(colorSelect, categoricalFields, "None");
-        } else if (chartType === "pie") {
+        } else if (["pie", "donut"].includes(chartType)) {
           xLabelEl.textContent = "Category slices";
           yLabelEl.textContent = "Slice value";
           const xChoices = categoricalFields.length ? categoricalFields : allFields;
@@ -371,7 +398,7 @@
           xLabelEl.textContent = "Numerical field";
           setOptions(xSelect, numericFields, "", numericFields[0] || "");
           setOptions(colorSelect, categoricalFields, "None");
-        } else if (chartType === "box") {
+        } else if (["box", "violin"].includes(chartType)) {
           xLabelEl.textContent = "Group by (optional category)";
           yLabelEl.textContent = "Numerical field (Y-axis)";
           setOptions(xSelect, categoricalFields, "No grouping", categoricalFields[0] || "");
@@ -384,7 +411,7 @@
         if (chartType === "histogram" && !numericFields.length) {
           return "Histograms require at least one numerical column. Use a Bar chart for categorical fields, or convert a column type in Profiler.";
         }
-        if (chartType === "box" && !numericFields.length) {
+        if (["box", "violin"].includes(chartType) && !numericFields.length) {
           return "Box plots require at least one numerical column.";
         }
         if (chartType === "scatter" && (!numericFields.length || numericFields.length + datetimeFields.length < 2 && numericFields.length < 1)) {
@@ -402,7 +429,12 @@
             return "Select at least two numerical columns for the correlation heatmap.";
           }
         }
-        if (["bar", "line", "pie"].includes(chartType) && aggSelect.value !== "count" && !ySelect.value) {
+        if (chartType === "pair") {
+          const selected = [...document.querySelectorAll("[data-heatmap-col]:checked")];
+          if (selected.length < 2 || selected.length > 5) return "Pair plots require 2 to 5 selected numerical columns.";
+        }
+        if (["table", "summary_table"].includes(chartType) && !document.querySelector("[data-table-col]:checked")) return "Select at least one column for the table.";
+        if (["bar", "line", "area", "pie", "donut"].includes(chartType) && aggSelect.value !== "count" && !ySelect.value) {
           return `Choose a numerical value column for '${aggSelect.value}', or switch Aggregation to Count.`;
         }
         return "";
@@ -416,14 +448,17 @@
           chart_type: chartType,
           x: chartType === "heatmap" ? null : (xSelect.value || null),
           y: ["histogram", "heatmap"].includes(chartType) ? null : (ySelect.value || null),
-          color: ["pie", "heatmap", "box"].includes(chartType) ? null : (colorSelect.value || null),
-          columns: chartType === "heatmap" ? heatmapCols : [],
+          color: ["pie", "donut", "heatmap", "pair", "box", "violin", "count", "table", "summary_table"].includes(chartType) ? null : (colorSelect.value || null),
+          columns: ["table", "summary_table"].includes(chartType)
+            ? [...document.querySelectorAll("[data-table-col]:checked")].map((element) => element.value)
+            : ["heatmap", "pair"].includes(chartType) ? heatmapCols : [],
           aggregation: aggSelect.value,
           bins: Number(binsInput.value) || 20,
           title: document.querySelector("#chart-title").value.trim(),
           x_label: document.querySelector("#chart-xlabel").value.trim(),
           y_label: document.querySelector("#chart-ylabel").value.trim(),
           show_legend: document.querySelector("#chart-legend").checked,
+          palette: document.querySelector("#chart-palette").value,
           theme: currentTheme(),
           filters: selectedFilters(),
           kpis: selectedKpis(),
@@ -524,10 +559,17 @@
         el.addEventListener("change", drawChart);
       });
       document.querySelector("#heatmap-columns")?.addEventListener("change", drawChart);
+      document.querySelector("#table-columns")?.addEventListener("change", drawChart);
       ["#chart-title", "#chart-xlabel", "#chart-ylabel"].forEach((selector) => {
         document.querySelector(selector)?.addEventListener("change", drawChart);
       });
       document.querySelector("#generate-eda-chart").addEventListener("click", drawChart);
+      document.querySelector("#chart-palette").addEventListener("change", drawChart);
+      document.querySelector("#eda-version").addEventListener("change", (event) => {
+        context.state.edaVersions ||= {};
+        context.state.edaVersions[dataset.id] = event.target.value;
+        renderEda(context);
+      });
       categoryField.addEventListener("change", refreshCategoryOptions);
       kpiColumn.addEventListener("change", syncKpiOptions);
       syncKpiOptions();
@@ -646,17 +688,26 @@
   async function renderAdvanced(context) {
     const dataset = activeDataset(context);
     if (!context.state.projectId || !dataset) return showDataHub(context, "Advanced Analytics", "Run analysis against a selected dataset version.");
-    const features = dataset.schema.filter((field) => /int|float|decimal/i.test(field.type));
+    const versions = await context.api(`/api/datasets/${dataset.id}/versions`);
+    let selectedVersion = versions.find((version) => version.id === dataset.active_version_id) || versions[0];
+    let features = selectedVersion?.schema?.filter((field) => /int|float|decimal/i.test(field.type)) || dataset.schema.filter((field) => /int|float|decimal/i.test(field.type));
+    const allFields = dataset.schema.map((field) => field.name);
     const checks = features.map((field) => `<label class="check-option"><input type="checkbox" value="${escapeHtml(field.name)}" data-analysis-feature><span>${escapeHtml(field.name)}</span></label>`).join("");
     context.content.innerHTML = context.heading("ADVANCED ANALYTICS", escapeHtml(dataset.name), `Version-bound analysis · v${escapeHtml(dataset.active_version_number || 1)}`) + `
       <div class="analysis-layout">
         <section class="panel">
           <div class="panel-title"><div><h2>Analysis setup</h2><p>Numeric inputs · up to 10,000 rows.</p></div></div>
           <div class="form-field"><label for="analysis-method">Method</label><select id="analysis-method" class="select">
-            <option value="correlation">Correlation</option><option value="pca">PCA</option><option value="kmeans">K-means</option><option value="outliers">Isolation Forest</option>
+            <option value="pearson">Pearson correlation</option><option value="spearman">Spearman correlation</option><option value="kendall">Kendall correlation</option><option value="covariance">Covariance</option><option value="multicollinearity">Multicollinearity / VIF</option><option value="pca">PCA</option><option value="tsne">t-SNE</option><option value="umap">UMAP</option><option value="kmeans">K-means</option><option value="dbscan">DBSCAN</option><option value="group_comparison">Group comparison / hypothesis test</option><option value="feature_importance">Feature importance</option><option value="outliers">Isolation Forest</option>
           </select></div>
+          <div class="form-field"><label for="analysis-version">Dataset version</label><select id="analysis-version" class="select">${versions.map((version) => `<option value="${escapeHtml(version.id)}" ${version.id === selectedVersion?.id ? "selected" : ""}>${escapeHtml(version.label)} · ${Number(version.row_count).toLocaleString()} rows</option>`).join("")}</select></div>
           <div class="form-field" id="cluster-count-field" hidden><label for="cluster-count">Clusters</label><input id="cluster-count" class="input" type="number" min="2" max="10" value="3"></div>
-          <div class="form-field"><label>Features (blank means all numeric)</label><div class="check-list">${checks || '<p class="muted">No numeric columns available.</p>'}</div></div>
+          <div class="form-field" id="dbscan-options" hidden><label>DBSCAN settings</label><input id="dbscan-eps" class="input" type="number" min="0.01" step="0.05" value="0.5" aria-label="Epsilon"><input id="dbscan-min-samples" class="input" type="number" min="2" value="5" aria-label="Minimum samples"></div>
+          <div class="form-field" id="embedding-options" hidden><div><label for="analysis-components">Dimensions (2 or 3)</label><select id="analysis-components" class="select"><option value="2">2</option><option value="3">3</option></select></div><div id="tsne-perplexity-field"><label for="analysis-perplexity">t-SNE perplexity</label><input id="analysis-perplexity" class="input" type="number" min="2" value="30"></div></div>
+          <div class="form-field" id="outlier-options" hidden><label for="analysis-contamination">Expected outlier share (0.001–0.5)</label><input id="analysis-contamination" class="input" type="number" min="0.001" max="0.5" step="0.001" value="0.05"></div>
+          <div class="form-field" id="stats-options" hidden><label>Group comparison</label><select id="analysis-group" class="select"><option value="">Group column</option>${allFields.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}</select><select id="analysis-value" class="select"><option value="">Numeric value column</option>${features.map((field) => `<option value="${escapeHtml(field.name)}">${escapeHtml(field.name)}</option>`).join("")}</select><select id="analysis-test" class="select"><option value="welch">Welch t-test (first 2 groups)</option><option value="mannwhitney">Mann–Whitney (first 2 groups)</option><option value="anova">One-way ANOVA</option><option value="kruskal">Kruskal–Wallis</option></select></div>
+          <div class="form-field" id="importance-options" hidden><label for="analysis-target">Target for feature importance</label><select id="analysis-target" class="select"><option value="">Select target</option>${allFields.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}</select><select id="importance-task" class="select"><option value="classification">Classification</option><option value="regression">Regression</option></select></div>
+          <div class="form-field"><label>Features (blank means all numeric)</label><div class="check-list" id="analysis-feature-list">${checks || '<p class="muted">No numeric columns available.</p>'}</div></div>
           <button id="run-analysis" class="btn primary" ${features.length ? "" : "disabled"}>Run analysis</button>
         </section>
         <section class="panel"><div class="panel-title"><div><h2>Result</h2><p>Saved with version and checksum provenance.</p></div></div><div id="analysis-result" class="empty-state"><p>Choose a method to begin.</p></div></section>
@@ -665,18 +716,44 @@
     `;
 
     const method = document.querySelector("#analysis-method");
-    method.addEventListener("change", () => { document.querySelector("#cluster-count-field").hidden = method.value !== "kmeans"; });
+    document.querySelector("#analysis-version").addEventListener("change", (event) => {
+      selectedVersion = versions.find((version) => version.id === event.target.value);
+      features = selectedVersion?.schema?.filter((field) => /int|float|decimal/i.test(field.type)) || [];
+      document.querySelector("#analysis-feature-list").innerHTML = features.map((field) => `<label class="check-option"><input type="checkbox" value="${escapeHtml(field.name)}" data-analysis-feature><span>${escapeHtml(field.name)}</span></label>`).join("") || '<p class="muted">No numeric columns available.</p>';
+      document.querySelector("#run-analysis").disabled = !features.length;
+      const fieldNames = selectedVersion?.schema?.map((field) => field.name) || [];
+      const numericNames = features.map((field) => field.name);
+      document.querySelector("#analysis-group").innerHTML = `<option value="">Group column</option>${fieldNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}`;
+      document.querySelector("#analysis-value").innerHTML = `<option value="">Numeric value column</option>${numericNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}`;
+      document.querySelector("#analysis-target").innerHTML = `<option value="">Select target</option>${fieldNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}`;
+    });
+    const updateAnalysisOptions = () => {
+      document.querySelector("#cluster-count-field").hidden = method.value !== "kmeans";
+      document.querySelector("#dbscan-options").hidden = method.value !== "dbscan";
+      document.querySelector("#embedding-options").hidden = !["pca", "tsne", "umap"].includes(method.value);
+      document.querySelector("#tsne-perplexity-field").hidden = method.value !== "tsne";
+      document.querySelector("#outlier-options").hidden = method.value !== "outliers";
+      document.querySelector("#stats-options").hidden = !["group_comparison", "hypothesis_test"].includes(method.value);
+      document.querySelector("#importance-options").hidden = method.value !== "feature_importance";
+    };
+    method.addEventListener("change", updateAnalysisOptions);
+    updateAnalysisOptions();
     document.querySelector("#run-analysis").addEventListener("click", async (event) => {
       const button = event.currentTarget;
       button.disabled = true;
       button.textContent = "Running…";
       const selected = [...document.querySelectorAll("[data-analysis-feature]:checked")].map((input) => input.value);
-      const parameters = method.value === "kmeans" ? { clusters: Number(document.querySelector("#cluster-count").value) || 3 } : {};
+      const parameters = ["pca", "tsne", "umap"].includes(method.value) ? { components: Number(document.querySelector("#analysis-components").value), perplexity: Number(document.querySelector("#analysis-perplexity").value) || 30 }
+        : method.value === "outliers" ? { contamination: Number(document.querySelector("#analysis-contamination").value) || 0.05 }
+        : method.value === "kmeans" ? { clusters: Number(document.querySelector("#cluster-count").value) || 3 }
+        : method.value === "dbscan" ? { eps: Number(document.querySelector("#dbscan-eps").value) || 0.5, min_samples: Number(document.querySelector("#dbscan-min-samples").value) || 5 }
+        : ["group_comparison", "hypothesis_test"].includes(method.value) ? { group_column: document.querySelector("#analysis-group").value, value_column: document.querySelector("#analysis-value").value, test: document.querySelector("#analysis-test").value }
+        : method.value === "feature_importance" ? { target: document.querySelector("#analysis-target").value, task: document.querySelector("#importance-task").value } : {};
       try {
         const result = await context.api("/api/analytics/runs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ project_id: context.state.projectId, dataset_id: dataset.id, version_id: dataset.active_version_id, method: method.value, features: selected, parameters }),
+          body: JSON.stringify({ project_id: context.state.projectId, dataset_id: dataset.id, version_id: document.querySelector("#analysis-version").value, method: method.value, features: selected, parameters }),
         });
         document.querySelector("#analysis-result").className = "analysis-result";
         document.querySelector("#analysis-result").innerHTML = renderAnalysisResult(result);
@@ -694,10 +771,23 @@
 
   function renderAnalysisResult(result) {
     if (result.matrix) return correlationTable(result.matrix);
-    if (result.counts) return `<div class="stats-row"><div class="stat-card"><small>Clusters</small><strong>${result.clusters}</strong></div><div class="stat-card"><small>Inertia</small><strong>${Number(result.inertia).toLocaleString()}</strong></div></div>${renderBars(Object.keys(result.counts), Object.values(result.counts))}`;
-    if (result.explained_variance) return `<div class="stats-row">${result.explained_variance.map((value, index) => `<div class="stat-card"><small>Component ${index + 1}</small><strong>${(value * 100).toFixed(1)}%</strong></div>`).join("")}</div>`;
+    if (result.counts) return `<div class="stats-row"><div class="stat-card"><small>Clusters</small><strong>${result.clusters}</strong></div>${result.inertia !== undefined ? `<div class="stat-card"><small>Inertia</small><strong>${Number(result.inertia).toLocaleString()}</strong></div>` : ""}${result.noise_points !== undefined ? `<div class="stat-card"><small>Noise points</small><strong>${result.noise_points}</strong></div>` : ""}</div>${renderBars(Object.keys(result.counts), Object.values(result.counts))}`;
+    if (result.explained_variance || result.coordinates) return `<div class="stats-row">${(result.explained_variance || []).map((value, index) => `<div class="stat-card"><small>Component ${index + 1}</small><strong>${(value * 100).toFixed(1)}%</strong></div>`).join("")}<div class="stat-card"><small>Rows shown</small><strong>${result.sampled_rows || result.rows_used}</strong></div></div>${renderCoordinatePlot(result.coordinates || [])}`;
     if (result.outliers !== undefined) return `<div class="stats-row"><div class="stat-card"><small>Outliers</small><strong class="text-amber">${result.outliers}</strong></div><div class="stat-card"><small>Inliers</small><strong class="text-green">${result.inliers}</strong></div><div class="stat-card"><small>Rows used</small><strong>${result.rows_used}</strong></div></div><p class="muted">Outlier row positions are zero-based for this version.</p>`;
+    if (result.p_value !== undefined) return `<div class="stats-row"><div class="stat-card"><small>${escapeHtml(result.test)} statistic</small><strong>${result.statistic == null ? "—" : Number(result.statistic).toLocaleString()}</strong></div><div class="stat-card"><small>p-value</small><strong>${result.p_value == null ? "Not estimable" : Number(result.p_value).toExponential(3)}</strong></div><div class="stat-card"><small>At α = 0.05</small><strong>${result.significant_at_05 == null ? "Not estimable" : result.significant_at_05 ? "Significant" : "Not significant"}</strong></div></div><div class="table-wrap"><table><thead><tr><th>Group</th><th>Rows</th><th>Mean</th><th>Median</th></tr></thead><tbody>${(result.groups || []).map((group) => `<tr><th>${escapeHtml(group.name)}</th><td>${group.count}</td><td>${group.mean}</td><td>${group.median}</td></tr>`).join("")}</tbody></table></div><p class="muted">Statistical evidence does not establish causation; the test assumptions still apply.</p>`;
+    if (result.importance) return `<div class="table-wrap"><table><thead><tr><th>Feature</th><th>Importance</th></tr></thead><tbody>${result.importance.map((item) => `<tr><th>${escapeHtml(item.feature)}</th><td>${item.importance}</td></tr>`).join("")}</tbody></table></div>${renderBars(result.importance.map((item) => item.feature), result.importance.map((item) => item.importance))}`;
+    if (result.vif) return `<h3>Variance inflation factors</h3><div class="table-wrap"><table><thead><tr><th>Feature</th><th>VIF</th></tr></thead><tbody>${Object.entries(result.vif).map(([name, value]) => `<tr><th>${escapeHtml(name)}</th><td>${value}</td></tr>`).join("")}</tbody></table></div><h3>Strongly correlated pairs</h3>${(result.correlated_pairs || []).map((pair) => `<p>${escapeHtml(pair.left)} ↔ ${escapeHtml(pair.right)}: ${pair.correlation}</p>`).join("") || '<p class="muted">No pairs exceeded |r| = 0.7.</p>'}`;
     return '<p class="muted">No result fields were returned.</p>';
+  }
+
+  function renderCoordinatePlot(points) {
+    if (!points.length) return "";
+    const width = 620, height = 320, margin = 24;
+    const xs = points.map((point) => Number(point[0]) || 0), ys = points.map((point) => Number(point[1]) || 0);
+    const xMin = Math.min(...xs), xMax = Math.max(...xs), yMin = Math.min(...ys), yMax = Math.max(...ys);
+    const xRange = xMax - xMin || 1, yRange = yMax - yMin || 1;
+    const dots = points.map((point, index) => `<circle cx="${margin + ((point[0] - xMin) / xRange) * (width - 2 * margin)}" cy="${height - margin - ((point[1] - yMin) / yRange) * (height - 2 * margin)}" r="3" fill="#3B82F6" opacity=".65"><title>Row ${index + 1}</title></circle>`).join("");
+    return `<svg class="data-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Dimensionality reduction scatter plot">${dots}</svg>`;
   }
 
   async function loadRunHistory(context) {
