@@ -435,7 +435,7 @@ async function renderDemoProjects() {
           <div class="project-path">${esc(project.dataset_name)} · ${Number(project.row_count).toLocaleString()} rows · ${project.column_count} columns</div>
           <p class="sample-project-description">${esc(project.description)}</p>
         </div>
-        <div class="project-metrics">${metric("▤", "Dataset", 1)}${metric("♧", "Versions", project.version_count)}${metric("▦", "Dashboards", project.dashboard_count)}${metric("⌁", "Analysis runs", project.analysis_count)}</div>
+        <div class="project-metrics">${metric("▤", "Datasets", project.dataset_count || 1)}${metric("♧", "Versions", project.version_count)}${metric("▦", "Dashboards", project.dashboard_count)}${metric("⌁", "Analysis runs", project.analysis_count)}${metric("⚗", "Model runs", project.model_count || 0)}</div>
         <div class="project-card-footer"><span>Read-only example</span><div class="project-card-actions">
           <button class="btn small" data-demo-view="${esc(project.key)}">View sample</button>
           <button class="btn primary small" data-demo-copy="${esc(project.key)}">Edit a copy</button>
@@ -460,7 +460,8 @@ async function viewDemoProject(key) {
     const columns = frame.schema.map((column) => column.name);
     const rows = frame.sample.map((row) => `<tr>${columns.map((column) => `<td>${esc(row[column])}</td>`).join("")}</tr>`).join("");
     const table = `<div class="table-wrap"><table><thead><tr>${columns.map((column) => `<th>${esc(column)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
-    const body = `<p>${esc(project.description)}</p><div class="project-metrics">${metric("▤", "Original", `${Number(frame.rows).toLocaleString()} rows · ${frame.columns} columns`)}${metric("✓", "Prepared preview", `${Number(project.prepared.rows).toLocaleString()} rows · ${project.prepared.columns} columns`)}</div><p class="muted">Original data preview · first ${frame.sample.length} rows</p>${table}<p class="muted">Viewing does not create a project. Choose “Edit a copy” to add this example to your Project Hub.</p>`;
+    const datasetList = (project.datasets || []).map((dataset) => `<li>${esc(dataset.name)} <span class="muted">(${esc(dataset.file)})</span></li>`).join("");
+    const body = `<p>${esc(project.description)}</p><div class="project-metrics">${metric("▤", "Datasets", (project.datasets || []).length || 1)}${metric("▤", "Original", `${Number(frame.rows).toLocaleString()} rows · ${frame.columns} columns`)}${metric("✓", "Prepared preview", `${Number(project.prepared.rows).toLocaleString()} rows · ${project.prepared.columns} columns`)}</div>${datasetList ? `<h3>Included tables</h3><ul>${datasetList}</ul>` : ""}<p class="muted">Original data preview · first ${frame.sample.length} rows</p>${table}<p class="muted">Viewing does not create a project. Choose “Edit a copy” to add this example to your Project Hub.</p>`;
     showModal(project.project_name, `${project.dataset_name} · read-only sample`, body, `<button class="btn primary" id="demo-copy-from-preview" data-key="${esc(key)}">Edit a copy</button>`);
     $("#demo-copy-from-preview")?.addEventListener("click", (event) => copyDemoProject(event.currentTarget.dataset.key));
   } catch (error) {

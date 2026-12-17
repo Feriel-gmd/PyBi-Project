@@ -5,6 +5,7 @@ import httpx
 
 from .config import get_settings
 
+
 SYSTEM_PROMPT = """You are PyBI Copilot, an expert data-science assistant inside PyBI-Studio.
 Help analysts, data-science students, and researchers with data understanding,
 data quality, preparation strategy, EDA, visualization, statistics, and ML.
@@ -22,6 +23,7 @@ Be concise, practical, and explain statistical caveats when relevant."""
 class OllamaError(RuntimeError):
     pass
 
+
 async def generate_reply(message: str, history: list[dict], context: dict) -> str:
     settings = get_settings()
     endpoint = urlparse(settings.ollama_base_url)
@@ -37,9 +39,15 @@ async def generate_reply(message: str, history: list[dict], context: dict) -> st
         and endpoint.path.rstrip("/") == "/api"
     )
     if not cloud_endpoint and not local_endpoint:
-        raise OllamaError("Use Ollama Cloud at https://ollama.com/api or the local Ollama server at http://127.0.0.1:11434/api.")
+        raise OllamaError(
+            "Use Ollama Cloud at https://ollama.com/api or the local Ollama server "
+            "at http://127.0.0.1:11434/api."
+        )
     if cloud_endpoint and not settings.ollama_api_key.strip():
-        raise OllamaError("Ollama Cloud is not configured. Add OLLAMA_API_KEY to the server .env file and restart PyBI.")
+        raise OllamaError(
+            "Ollama Cloud is not configured. Add OLLAMA_API_KEY to the server "
+            ".env file and restart PyBI."
+        )
     context_text = json.dumps(context, ensure_ascii=False, default=str)
     context_text = context_text[:settings.copilot_max_context_chars]
 
@@ -63,7 +71,7 @@ async def generate_reply(message: str, history: list[dict], context: dict) -> st
         "model": settings.ollama_model,
         "messages": messages,
         "stream": False,
-        "options": {"temperature": 0.2}
+        "options": {"temperature": 0.2},
     }
 
     try:

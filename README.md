@@ -9,7 +9,7 @@ PyBI Studio is a local-first business intelligence and data exploration app. Its
 - `app/services/` — data preparation, profiling, visualization, filtering, and storage services.
 - `app/static/` and `app/templates/` — browser styles/scripts and server-rendered pages.
 - `docs/` — project documentation; `docs/reference/pybi_auth_starter/` is a preserved reference scaffold and is not part of the running app.
-- `examples/` — deterministic demo datasets and their generator.
+- `examples/` — source demonstration datasets and schema/provenance notes.
 - `tests/` — automated checks. `storage/` is runtime data and stays local.
 
 ## Run locally
@@ -25,15 +25,9 @@ Open <http://127.0.0.1:8000>. Stop the server with `Ctrl+C`. The app stores its 
 
 ## Try the supplied datasets
 
-Three deterministic synthetic CSV files are included under `examples/datasets/`:
+The **Sample Projects** gallery uses the original Olist Brazilian E-Commerce, UCI Bank Marketing, and UCI AI4I 2020 datasets. Retail & Customer Analytics contains eight related source tables; Bank Marketing is a binary classification example; AI4I is a synthetic predictive-maintenance example. Schemas, keys, data-quality characteristics, attribution, license notes, and file checksums are documented in [the dataset guide](examples/datasets/README.md).
 
-- `retail_sales.csv` — retail transactions, dates, categories, regions, missing sales and a duplicate row.
-- `student_performance.csv` — student/program data, scores, a missing value, an invalid date and a duplicate.
-- `industrial_sensors.csv` — timestamped machine readings, sites, sensor values, missing data, outliers and a duplicate.
-
-Regenerate them with `python examples/generate_datasets.py`. These small datasets contain no real personal or operational data.
-
-The **Sample Projects** gallery reads these packaged examples without creating projects in an account. Users can preview a sample in read-only mode. Choosing **Edit a copy** adds that one project to the signed-in user's Project Hub; processing changes affect that account-owned copy while the packaged original stays unchanged.
+The gallery reads packaged examples without creating projects in an account. Users can preview a sample in read-only mode. Choosing **Edit a copy** creates an account-owned project with immutable v1 source versions, prepared v2 versions, saved charts, dashboards, and analysis runs. The packaged source files stay unchanged.
 
 ## Included workflows
 
@@ -60,17 +54,13 @@ Work created in demo mode belongs to the fixed `local-test-user` identity and is
 
 ## Ollama Copilot
 
-The circular chat button at the bottom-right opens PyBI Copilot. It can answer general questions or use the currently selected project and dataset. Dataset context is resolved server-side after ownership checks and includes project/dataset names, aggregate profile/quality/EDA summaries and recent preparation metrics; raw records and file paths are not sent. With the default local setup, prompts and that context are processed by the Ollama service on this computer. Copilot is advisory and read-only.
+The circular chat button at the bottom-right opens PyBI Copilot. It can answer general questions or use the currently selected project and dataset. Dataset context is resolved server-side after ownership checks and includes project/dataset names, aggregate profile/quality/EDA summaries, recent preparation metrics, and recent analysis/model summaries; raw records and file paths are not sent. The default configuration targets Ollama Cloud (`https://ollama.com/api`, model `gemma4:31b`). Copilot is advisory and read-only.
 
-To use the local Ollama desktop app:
+To use the default Ollama Cloud configuration, copy `.env.example` to `.env` and set `OLLAMA_API_KEY` to your private cloud key. Keep this key on the server; do not place it in frontend configuration. Prompts and authorized aggregate dataset context are sent to Ollama Cloud, so review its data-handling terms before using sensitive information. Ollama's setup is described in its [Cloud model guide](https://ollama.com/blog/cloud-models).
 
-1. Install a local model in Ollama. The configured default is `qwen2.5:3b` (about 1.9 GB); use `ollama pull qwen2.5:3b` if it is not installed.
-2. Keep Ollama Desktop running. Its local API should be available at `http://127.0.0.1:11434`.
-3. The `.env` settings are `OLLAMA_BASE_URL=http://127.0.0.1:11434/api` and `OLLAMA_MODEL=qwen2.5:3b`; local models do not need an API key.
-4. In the project environment, install the app dependencies with `python -m pip install -r requirements.txt`.
-5. Restart the FastAPI server, sign in to PyBI, choose a project/dataset if you want data context, and open the bottom-left Copilot button.
+To use the local Ollama desktop app instead, set `OLLAMA_BASE_URL=http://127.0.0.1:11434/api` and `OLLAMA_MODEL` to a model installed locally, such as `qwen2.5:3b`. Pull it with `ollama pull qwen2.5:3b` if needed. Keep Ollama Desktop running; the local API should be available at `http://127.0.0.1:11434`. Local models do not need an API key.
 
-If you choose an Ollama Cloud model instead, configure a private `OLLAMA_API_KEY` and cloud model/API endpoint. Prompts and any included aggregate dataset context are then sent to that cloud service; review its data-handling terms before using sensitive information. Ollama's current Cloud setup is described in its [Cloud model guide](https://ollama.com/blog/cloud-models).
+For either provider, install the app dependencies with `python -m pip install -r requirements.txt`, restart the FastAPI server, sign in, and open the bottom-right Copilot button. Choose a project/dataset if you want PyBI context.
 
 If Ollama is not configured, Copilot displays a setup message. Provider errors are returned without exposing the API key or Ollama response body.
 

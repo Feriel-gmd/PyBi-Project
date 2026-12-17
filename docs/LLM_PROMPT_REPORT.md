@@ -22,4 +22,4 @@ An earlier signup attempt reached Supabase but the built-in email service hit it
 
 During verification, the profile/type-correction regression test also exposed that CSV reloads did not restore recorded semantic data types and the profiler omitted some expected statistics. The code now reapplies version schema metadata in `app/main.py`; `tests/test_exploration_schema.py` verifies the corrected type and profile round trip.
 
-The final code checks recorded for this version are the automated pytest suite and `node --check` for the EDA, dashboard and app JavaScript. The dataset generator in `examples/generate_datasets.py` creates synthetic—not collected—records for the three demonstration domains.
+The documented checks for the previous revision are the automated pytest suite and `node --check` for the EDA, dashboard and app JavaScript. The demonstration sources have since been replaced with Olist, UCI Bank Marketing, and UCI AI4I files. Current dataset attribution and integrity details are in `examples/datasets/README.md`; verification results for this replacement are recorded in the completion summary after the dedicated tests run.

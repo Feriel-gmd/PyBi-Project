@@ -124,6 +124,10 @@ class ReportExportRequest(BaseModel):
     slides: list[ReportSlideSelection] = Field(min_length=1, max_length=20)
 
 
+class ReportPlanRequest(BaseModel):
+    slides: list[ReportSlideSelection] = Field(min_length=1, max_length=20)
+
+
 def _dashboard_config(row: Any) -> dict[str, Any]:
     config = json.loads(row["config_json"])
     if "charts" not in config:
@@ -393,6 +397,45 @@ def read_dashboard(dashboard_id: str):
     database, _, _ = _services()
     row = _owned_dashboard(database, dashboard_id)
     return {**dict(row), "config": _dashboard_config(row)}
+
+
+@router.put("/api/dashboards/{dashboard_id}/report")
+def save_dashboard_report_plan(dashboard_id: str, payload: ReportPlanRequest):
+    """Persist report slide selections in the owned dashboard configuration."""
+    database, _, _ = _services()
+    row = _owned_dashboard(database, dashboard_id)
+    config = _dashboard_config(row)
+    chart_count = len(config["charts"])
+    slides = []
+    for slide in payload.slides:
+        if not slide.title.strip():
+            raise HTTPException(422, "Every slide needs a title.")
+        seen: set[int] = set()
+        selections = []
+        for selection in slide.panels:
+            if selection.index in seen:
+                raise HTTPException(422, "A dashboard panel can only appear once per slide.")
+            seen.add(selection.index)
+            if selection.index >= chart_count:
+                raise HTTPException(422, "One or more selected report panels no longer exist.")
+            selections.append({
+                "index": selection.index,
+                "include_chart": selection.include_chart,
+                "include_kpis": selection.include_kpis,
+                "include_details": selection.include_details,
+            })
+        slides.append({"title": slide.title.strip(), "notes": slide.notes, "panels": selections})
+
+    config["report"] = {"slides": slides}
+    config_text = json.dumps(config, ensure_ascii=False)
+    if len(config_text.encode("utf-8")) > 100_000:
+        raise HTTPException(413, "Dashboard configuration exceeds the 100 KB limit.")
+    with database() as connection:
+        connection.execute(
+            "UPDATE dashboards SET config_json=?,updated_at=? WHERE id=?",
+            (config_text, _timestamp(), dashboard_id),
+        )
+    return {"saved": True, "slide_count": len(slides)}
 
 
 @router.delete("/api/dashboards/{dashboard_id}")

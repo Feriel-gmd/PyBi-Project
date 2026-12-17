@@ -32,7 +32,55 @@
           details: includeFirstFour && index < 4,
         }])
       );
-      const slides = [{ title: dashboard.name, notes: "", components: makeComponents(true) }];
+      const savedSlides = dashboard.config.report?.slides;
+      const slides = Array.isArray(savedSlides) && savedSlides.length
+        ? savedSlides.map((slide) => ({
+          title: slide.title || "Untitled slide",
+          notes: slide.notes || "",
+          components: Object.fromEntries(panels.map((_, index) => {
+            const selected = (slide.panels || []).find((panel) => panel.index === index);
+            return [index, selected ? {
+              chart: Boolean(selected.include_chart),
+              kpis: Boolean(selected.include_kpis),
+              details: Boolean(selected.include_details),
+            } : {}];
+          })),
+        }))
+        : [{ title: dashboard.name, notes: "", components: makeComponents(true) }];
+
+      const reportPlan = () => ({
+        slides: slides.map((slide) => ({
+          title: slide.title.trim(),
+          notes: slide.notes.trim(),
+          panels: Object.entries(slide.components)
+            .filter(([, selected]) => selected.chart || selected.kpis || selected.details)
+            .map(([index, selected]) => ({
+              index: Number(index),
+              include_chart: Boolean(selected.chart),
+              include_kpis: Boolean(selected.kpis),
+              include_details: Boolean(selected.details),
+            })),
+        })),
+      });
+
+      async function savePlan(button) {
+        const plan = reportPlan();
+        if (plan.slides.some((slide) => !slide.title)) {
+          throw new Error("Every slide needs a title.");
+        }
+        const original = button?.textContent;
+        if (button) { button.disabled = true; button.textContent = "Saving…"; }
+        try {
+          await context.api(`/api/dashboards/${dashboardId}/report`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(plan),
+          });
+          return true;
+        } finally {
+          if (button) { button.disabled = false; button.textContent = original; }
+        }
+      }
 
       function drawBuilder() {
         const slideMarkup = slides.map((slide, slideIndex) => `
@@ -85,7 +133,7 @@
             </div>
             <div class="report-builder-slides">${slideMarkup}</div>
           </div>`,
-          '<button class="btn" id="report-add-slide" type="button">＋ Add slide</button><button class="btn" data-close type="button">Cancel</button><button class="btn primary" id="report-export-submit" type="button">Export report</button>',
+          '<button class="btn" id="report-add-slide" type="button">＋ Add slide</button><button class="btn" data-close type="button">Cancel</button><button class="btn" id="report-save-plan" type="button">Save report</button><button class="btn primary" id="report-export-submit" type="button">Export report</button>',
           false
         );
 
@@ -126,6 +174,15 @@
         document.querySelector("#report-export-submit").addEventListener("click", (event) => {
           exportSlides(context, dashboardId, panels, slides, event.currentTarget);
         });
+        document.querySelector("#report-save-plan").addEventListener("click", async (event) => {
+          const button = event.currentTarget;
+          try {
+            await savePlan(button);
+            context.toast("Report plan saved.");
+          } catch (error) {
+            context.toast(error.message || "The report plan could not be saved.", true);
+          }
+        });
       }
 
       drawBuilder();
@@ -156,6 +213,25 @@
     button.textContent = "Preparing charts…";
     const imageCache = new Map();
     try {
+      const plan = {
+        slides: slides.map((slide) => ({
+          title: slide.title.trim(),
+          notes: slide.notes.trim(),
+          panels: Object.entries(slide.components)
+            .filter(([, selected]) => selected.chart || selected.kpis || selected.details)
+            .map(([index, selected]) => ({
+              index: Number(index),
+              include_chart: Boolean(selected.chart),
+              include_kpis: Boolean(selected.kpis),
+              include_details: Boolean(selected.details),
+            })),
+        })),
+      };
+      await context.api(`/api/dashboards/${dashboardId}/report`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(plan),
+      });
       const panelImage = async (panelIndex) => {
         if (!imageCache.has(panelIndex)) {
           imageCache.set(panelIndex, (async () => {

@@ -129,7 +129,12 @@ def train_model(
         transformed_names = model.named_steps["preprocess"].get_feature_names_out()
         importance_values = getattr(estimator, "feature_importances_", None)
         if importance_values is None and hasattr(estimator, "coef_"):
-            importance_values = abs(estimator.coef_).mean(axis=0)
+            coefficients = abs(estimator.coef_)
+            importance_values = (
+                coefficients
+                if coefficients.ndim == 1
+                else coefficients.mean(axis=0)
+            )
         feature_importance = sorted(
             [{"feature": str(name), "importance": round(float(value), 6)} for name, value in zip(transformed_names, importance_values)],
             key=lambda item: item["importance"], reverse=True,

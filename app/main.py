@@ -21,7 +21,7 @@ try:
 except ImportError:  # Keep startup working until project dependencies are installed.
     from_bytes = None
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -35,13 +35,12 @@ from app.auth_scope import (
     configure as configure_ownership,
     current_user_id,
     require_dataset_owner,
-    require_project_owner,
     reset_current_user,
     set_current_user,
 )
 from app.services.preparation import apply_pipeline, preview_records, quality_report, visualization_summary
 from app.services.schema_utils import apply_schema_types, build_schema
-from app.copilot.router import router as copilot_router
+from app.copilot import router as copilot_module
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = Path(os.environ.get("PYBI_HOME", ROOT / "storage")).expanduser().resolve()
@@ -855,7 +854,7 @@ def export_dataset(dataset_id: str, version_id: str | None = None):
 
 init_db()
 configure_ownership(db)
-copilot_router.configure(db)
+copilot_module.configure(db)
 
 PUBLIC_API_PATHS = {"/api/auth/config", "/api/health"}
 
@@ -935,4 +934,4 @@ from app.api import merge as merge_api
 merge_api.configure(db, get_dataset, read_version, project_path)
 app.include_router(merge_api.router)
 
-app.include_router(copilot_router)
+app.include_router(copilot_module.router)
