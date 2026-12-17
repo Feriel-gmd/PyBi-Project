@@ -146,6 +146,132 @@ button {
   color: #7fb0ff;
 }
 
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  max-width: 1120px;
+}
+
+.settings-card {
+  padding: 20px;
+  min-width: 0;
+}
+
+.settings-card .panel-title {
+  padding-bottom: 16px;
+}
+
+.settings-theme-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.settings-theme-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  background: var(--surface2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.settings-theme-option:hover,
+.settings-theme-option.selected {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 1px var(--blue-soft);
+}
+
+.settings-theme-option > span:last-child,
+.settings-theme-option small {
+  display: block;
+}
+
+.settings-theme-option small {
+  color: var(--muted);
+  margin-top: 3px;
+  font-size: 11px;
+}
+
+.theme-preview {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 8px;
+  font-size: 21px;
+}
+
+.theme-preview-dark { background: #0f1117; color: #8bb7ff; }
+.theme-preview-light { background: #f4f6fb; color: #315aa8; }
+
+.settings-details {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 18px;
+}
+
+.settings-details > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.settings-details dt { color: var(--muted); }
+.settings-details dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.settings-mono { font-family: var(--mono); font-size: 12px; }
+.settings-note { margin: 14px 0 0; font-size: 12px; }
+
+.settings-status {
+  display: inline-flex;
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.settings-status.ready { background: #10b98120; color: var(--green); }
+.settings-status.missing { background: #f59e0b20; color: var(--amber); }
+
+.settings-graphics-options {
+  display: grid;
+  gap: 8px;
+}
+
+.settings-graphics-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--surface2);
+  cursor: pointer;
+}
+
+.settings-graphics-option input {
+  margin: 3px 0 0;
+  accent-color: var(--blue);
+}
+
+.settings-graphics-option b,
+.settings-graphics-option small {
+  display: block;
+}
+
+.settings-graphics-option small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+@media (max-width: 760px) {
+  .settings-grid { grid-template-columns: 1fr; }
+}
+
 .sidebar-bottom {
   margin-top: auto;
   border-top: 1px solid var(--line);

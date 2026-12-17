@@ -48,7 +48,27 @@ const pageNames = {
   analytics: "Advanced Analytics",
   ml: "ML Studio",
   lineage: "Lineage & Reports",
+  settings: "Settings",
 };
+
+const PROFILE_GRAPHICS_KEY = "pybi.profile-graphics";
+const PROFILE_GRAPHIC_OPTIONS = [
+  ["numeric", "Numeric distributions", "Histograms for numerical columns"],
+  ["categorical", "Category frequencies", "Most frequent values in categorical columns"],
+  ["missingness", "Missing values", "Missing or blank percentage by column"],
+  ["dates", "Date trends", "Record counts over time"],
+  ["correlation", "Correlation heatmap", "Relationships between numerical columns"],
+];
+
+function selectedProfileGraphics() {
+  const defaults = Object.fromEntries(PROFILE_GRAPHIC_OPTIONS.map(([key]) => [key, true]));
+  try {
+    const saved = JSON.parse(localStorage.getItem(PROFILE_GRAPHICS_KEY) || "{}");
+    return Object.fromEntries(Object.keys(defaults).map((key) => [key, saved[key] !== false]));
+  } catch {
+    return defaults;
+  }
+}
 
 // GitHub-style folder glyph used on project cards.
 const folderIcon = `
@@ -199,6 +219,8 @@ function render() {
     PybiDashboardUI.render(pageContext());
   } else if (state.page === "ml") {
     PybiMLUI.render(pageContext());
+  } else if (state.page === "settings") {
+    renderSettings();
   } else {
     content.innerHTML =
       heading(
@@ -211,6 +233,83 @@ function render() {
         "The project foundation is in place. This module will be added in the next implementation stage."
       );
   }
+}
+
+function renderSettings() {
+  const theme = document.body.classList.contains("light") ? "light" : "dark";
+  const project = currentProject();
+  const dataset = state.datasets.find((item) => item.id === state.datasetId);
+  const account = $("#account-email")?.textContent?.trim() || "Loading account…";
+  const authMode = window.pybiAuthEnabled ? "Authenticated account" : "Local test mode";
+
+  content.innerHTML = heading(
+    "PREFERENCES",
+    "Settings",
+    "Manage the appearance and review your current workspace configuration."
+  ) + `
+    <div class="settings-grid">
+      <section class="panel settings-card" aria-labelledby="settings-appearance-title">
+        <div class="panel-title"><div><h2 id="settings-appearance-title">Appearance</h2><p>Choose the theme used across PyBI Studio.</p></div></div>
+        <div class="settings-theme-options" role="group" aria-label="Color theme">
+          <button class="settings-theme-option ${theme === "dark" ? "selected" : ""}" data-theme-set="dark" aria-pressed="${theme === "dark"}">
+            <span class="theme-preview theme-preview-dark" aria-hidden="true">◐</span><span><b>Dark</b><small>Precision Slate</small></span>
+          </button>
+          <button class="settings-theme-option ${theme === "light" ? "selected" : ""}" data-theme-set="light" aria-pressed="${theme === "light"}">
+            <span class="theme-preview theme-preview-light" aria-hidden="true">☼</span><span><b>Light</b><small>High contrast</small></span>
+          </button>
+        </div>
+      </section>
+
+      <section class="panel settings-card" aria-labelledby="settings-graphics-title">
+        <div class="panel-title"><div><h2 id="settings-graphics-title">Automatic profiler graphics</h2><p>Select which charts appear when you inspect a dataset.</p></div></div>
+        <div class="settings-graphics-options">
+          ${PROFILE_GRAPHIC_OPTIONS.map(([key, title, description]) => `<label class="settings-graphics-option"><input type="checkbox" name="profile-graphic" value="${key}" ${selectedProfileGraphics()[key] ? "checked" : ""}><span><b>${title}</b><small>${description}</small></span></label>`).join("")}
+        </div>
+      </section>
+
+      <section class="panel settings-card" aria-labelledby="settings-account-title">
+        <div class="panel-title"><div><h2 id="settings-account-title">Account</h2><p>Your signed-in identity and session controls.</p></div></div>
+        <dl class="settings-details">
+          <div><dt>Email</dt><dd>${esc(account)}</dd></div>
+          <div><dt>Sign-in mode</dt><dd>${esc(authMode)}</dd></div>
+        </dl>
+        ${window.pybiAuthEnabled ? '<button class="btn" type="button" data-settings-signout>Sign out</button>' : ""}
+      </section>
+
+      <section class="panel settings-card" aria-labelledby="settings-workspace-title">
+        <div class="panel-title"><div><h2 id="settings-workspace-title">Current workspace</h2><p>Projects and datasets available in this session.</p></div></div>
+        <dl class="settings-details">
+          <div><dt>Active project</dt><dd>${esc(project?.name || "No project selected")}</dd></div>
+          <div><dt>Active dataset</dt><dd>${esc(dataset?.name || "No dataset selected")}</dd></div>
+          <div><dt>Datasets in project</dt><dd>${project ? state.datasets.length.toLocaleString() : "—"}</dd></div>
+        </dl>
+        <button class="btn" type="button" data-settings-hub>Open Project Hub</button>
+      </section>
+
+      <section class="panel settings-card" aria-labelledby="settings-copilot-title">
+        <div class="panel-title"><div><h2 id="settings-copilot-title">AI Copilot</h2><p>Connection status for the configured Ollama provider.</p></div></div>
+        <dl class="settings-details" id="settings-copilot-status"><div><dt>Status</dt><dd>Checking configuration…</dd></div></dl>
+        <p class="muted settings-note">The server keeps provider credentials private. Settings only report whether a provider is configured.</p>
+      </section>
+    </div>`;
+
+  api("/api/v1/copilot/status").then((status) => {
+    if (state.page !== "settings") return;
+    const statusSlot = $("#settings-copilot-status");
+    if (!statusSlot) return;
+    const readiness = status.configured ? "Configured" : "Not configured";
+    statusSlot.innerHTML = `<div><dt>Provider</dt><dd>${esc(status.provider)}</dd></div><div><dt>Model</dt><dd class="settings-mono">${esc(status.model)}</dd></div><div><dt>Status</dt><dd><span class="settings-status ${status.configured ? "ready" : "missing"}">${readiness}</span></dd></div>`;
+  }).catch((error) => {
+    const statusSlot = $("#settings-copilot-status");
+    if (statusSlot && state.page === "settings") {
+      statusSlot.innerHTML = `<div><dt>Status</dt><dd>${esc(error.message || "Status unavailable")}</dd></div>`;
+    }
+  });
+}
+
+function setTheme(theme) {
+  document.body.classList.toggle("light", theme === "light");
+  localStorage.setItem("pybi.theme", theme === "light" ? "light" : "dark");
 }
 
 function renderPrep() {
@@ -1262,27 +1361,28 @@ function profileBars(labels, values, ariaLabel) {
 
 function profileVisualizationCards(result) {
   const charts = result.visualizations || { numeric: [], categorical: [] };
+  const selected = selectedProfileGraphics();
   const cards = [
-    ...(charts.numeric || []).map((chart) => ({
+    ...(selected.numeric ? charts.numeric || [] : []).map((chart) => ({
       title: `${chart.column} · distribution`,
       subtitle: "Numeric value frequency",
       labels: chart.labels,
       values: chart.after,
     })),
-    ...(charts.categorical || []).map((chart) => ({
+    ...(selected.categorical ? charts.categorical || [] : []).map((chart) => ({
       title: `${chart.column} · top values`,
       subtitle: "Category frequency",
       labels: chart.labels,
       values: chart.after,
     })),
   ];
-  const missingChart = charts.missingness?.length
+  const missingChart = selected.missingness && charts.missingness?.length
     ? `<article class="panel profile-chart-card"><div class="panel-title"><div><h3>Missing values by column</h3><p>Percent of rows with missing or blank values</p></div></div>${profileBars(charts.missingness.map((item) => item.column), charts.missingness.map((item) => item.percent), "Missing percentage by column")}</article>`
     : "";
-  const dateCharts = (charts.dates || []).map((chart) => `<article class="panel profile-chart-card"><div class="panel-title"><div><h3>${esc(chart.column)} · monthly trend</h3><p>Rows per month</p></div></div>${profileBars(chart.labels, chart.counts, `${chart.column} monthly record counts`)}</article>`).join("");
-  const correlation = charts.correlation;
+  const dateCharts = (selected.dates ? charts.dates || [] : []).map((chart) => `<article class="panel profile-chart-card"><div class="panel-title"><div><h3>${esc(chart.column)} · monthly trend</h3><p>Rows per month</p></div></div>${profileBars(chart.labels, chart.counts, `${chart.column} monthly record counts`)}</article>`).join("");
+  const correlation = selected.correlation ? charts.correlation : null;
   const correlationChart = correlation ? `<article class="panel profile-chart-card profile-correlation-card"><div class="panel-title"><div><h3>Numeric correlation</h3><p>Pearson correlation across up to 12 numeric columns</p></div></div><div class="profile-correlation-wrap"><table class="profile-correlation"><thead><tr><th></th>${correlation.columns.map((name) => `<th title="${esc(name)}">${esc(name.slice(0, 9))}</th>`).join("")}</tr></thead><tbody>${correlation.matrix.map((row, rowIndex) => `<tr><th title="${esc(correlation.columns[rowIndex])}">${esc(correlation.columns[rowIndex].slice(0, 9))}</th>${row.map((value, colIndex) => { const alpha = .12 + Math.abs(value) * .78; const color = value >= 0 ? `rgba(59,130,246,${alpha})` : `rgba(139,92,246,${alpha})`; return `<td style="background:${color}" title="${esc(correlation.columns[rowIndex])} × ${esc(correlation.columns[colIndex])}: ${Number(value).toFixed(3)}">${Number(value).toFixed(2)}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div></article>` : "";
-  if (!cards.length && !missingChart && !dateCharts && !correlationChart) return '<div class="panel"><p class="muted">This dataset has no columns suitable for automatic charts.</p></div>';
+  if (!cards.length && !missingChart && !dateCharts && !correlationChart) return '<div class="panel"><p class="muted">No selected graphics are available for this dataset. Choose graphics in Settings or select a dataset with suitable columns.</p></div>';
   return `<div class="profile-chart-grid">${missingChart}${correlationChart}${dateCharts}${cards.map((chart) => `
     <article class="panel profile-chart-card">
       <div class="panel-title"><div><h3>${esc(chart.title)}</h3><p>${esc(chart.subtitle)}</p></div></div>
@@ -1703,16 +1803,49 @@ $("#project-search").addEventListener("input", (e) => {
 });
 
 $("#theme-toggle").addEventListener("click", () => {
-  document.body.classList.toggle("light");
-  localStorage.setItem(
-    "pybi.theme",
-    document.body.classList.contains("light") ? "light" : "dark"
-  );
+  setTheme(document.body.classList.contains("light") ? "dark" : "light");
+  if (state.page === "settings") renderSettings();
 });
 
 if (localStorage.getItem("pybi.theme") === "light") {
-  document.body.classList.add("light");
+  setTheme("light");
 }
+
+content.addEventListener("click", async (event) => {
+  const themeButton = event.target.closest("[data-theme-set]");
+  if (themeButton) {
+    setTheme(themeButton.dataset.themeSet);
+    renderSettings();
+    return;
+  }
+  if (event.target.closest("[data-settings-hub]")) {
+    setPage("hub");
+    return;
+  }
+  if (event.target.closest("[data-settings-signout]")) {
+    const button = event.target.closest("[data-settings-signout]");
+    button.disabled = true;
+    try {
+      const auth = await window.pybiAuthReady;
+      await auth?.signOut?.();
+    } catch (error) {
+      toast(error.message || "Sign out failed", true);
+    } finally {
+      window.location.replace("/login");
+    }
+  }
+});
+
+content.addEventListener("change", (event) => {
+  if (event.target.matches('input[name="profile-graphic"]')) {
+    const selected = Object.fromEntries(PROFILE_GRAPHIC_OPTIONS.map(([key]) => [key, false]));
+    $$('input[name="profile-graphic"]:checked', content).forEach((input) => {
+      selected[input.value] = true;
+    });
+    localStorage.setItem(PROFILE_GRAPHICS_KEY, JSON.stringify(selected));
+    toast("Automatic profiler graphics updated");
+  }
+});
 
 $("#mobile-menu").addEventListener("click", () => $(".sidebar").classList.toggle("open"));
 
