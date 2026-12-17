@@ -7,6 +7,25 @@
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[char]);
 
+  function renderBars(labels, values) {
+    if (!values.length) return '<p class="muted">No values to chart.</p>';
+    const width = 760, height = 260;
+    const margin = { left: 36, right: 16, top: 16, bottom: 60 };
+    const chartWidth = width - margin.left - margin.right;
+    const chartHeight = height - margin.top - margin.bottom;
+    const maximum = Math.max(...values.map(Number), 1);
+    const slot = chartWidth / values.length;
+    const bars = values.map((rawValue, index) => {
+      const value = Number(rawValue) || 0;
+      const barHeight = (value / maximum) * chartHeight;
+      const x = margin.left + index * slot + slot * 0.16;
+      const y = margin.top + chartHeight - barHeight;
+      const label = String(labels[index] ?? "").slice(0, 12);
+      return `<g><rect x="${x}" y="${y}" width="${slot * 0.68}" height="${barHeight}" rx="3" fill="#3B82F6"><title>${escapeHtml(labels[index])}: ${value}</title></rect><text x="${margin.left + index * slot + slot / 2}" y="${margin.top + chartHeight + 18}" text-anchor="middle" fill="#98a3b5" font-size="9">${escapeHtml(label)}</text></g>`;
+    }).join("");
+    return `<svg class="data-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Bar chart"><line x1="${margin.left}" y1="${margin.top + chartHeight}" x2="${width - margin.right}" y2="${margin.top + chartHeight}" stroke="#384153"/>${bars}</svg>`;
+  }
+
   async function render(context) {
     const dataset = context.state.datasets.find((item) => item.id === context.state.datasetId);
     if (!context.state.projectId || !dataset) {
